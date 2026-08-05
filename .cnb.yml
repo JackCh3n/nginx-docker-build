@@ -44,8 +44,12 @@
         "https://api.cnb.cool/${CNB_REPO_SLUG}/-/releases" \
         -d "{\"tag_name\":\"${TAG}\",\"name\":\"${TAG}\",\"body\":\"${BODY}\",\"draft\":false,\"prerelease\":false}")
       echo ">>> 创建 Release 结果: HTTP ${HTTP}"
-      head -c 200 /tmp/rel.json || true
-      echo
+      echo ">>> 响应: $(cat /tmp/rel.json 2>/dev/null || echo '<empty>')"
+      # 非 2xx 立即失败，暴露具体原因（403=token权限不足，400=请求体问题）
+      if [ "$HTTP" != "200" ] && [ "$HTTP" != "201" ]; then
+        echo "!!! Release 创建失败（HTTP ${HTTP}），请检查 CNB_TOKEN 权限或配置仓库变量"
+        exit 1
+      fi
     fi
 
 # ── 主线 stages（main/master 共用） ─────────────────────────────────────────
