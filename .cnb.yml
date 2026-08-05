@@ -26,8 +26,10 @@
         - Dockerfile
         - build-nginx.sh
 
-# ── 推送到 main：构建两套二进制 + 发布 Release ────────────────────────────
-main:
+# ── 触发分支：$ 兜底匹配所有分支的 push（避免默认分支读取歧义） ──────────
+# 无论 CNB 平台默认分支是 master 还是 main，推送任意分支都会触发构建；
+# 也可在仓库「流水线」页面手动重跑。
+$:
   push:
     - name: build-nginx-binaries
       <<: *build-env
