@@ -22,7 +22,7 @@ RUN yum install -y \
         zlib zlib-devel \
         openssl openssl-devel \
         perl perl-IPC-Cmd perl-Data-Dumper perl-File-Fetch perl-Time-Piece \
-        wget tar \
+        wget curl tar \
     && yum clean all
 
 # 容器内构建脚本（参数化：prefix / conf-path / 版本 / variant）
