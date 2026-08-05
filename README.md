@@ -62,7 +62,7 @@ docker run --rm -v "$PWD/dist:/opt/dist" nginx-builder:centos7.6 \
 ```bash
 docker run --rm -v "$PWD/dist:/opt/dist" nginx-builder:centos7.6 \
   --variant openresty \
-  --openresty-version 1.29.2.5
+  --openresty-version 1.25.3.2
 ```
 
 ### 4. 也支持环境变量传参
@@ -82,7 +82,7 @@ docker run --rm -v "$PWD/dist:/opt/dist" \
 | `--prefix` | `NGINX_PREFIX` | `/etc/nginx` | nginx 安装前缀（仅 standard） |
 | `--conf-path` | `NGINX_CONF_PATH` | `$prefix/conf/nginx.conf` | 配置文件路径（仅 standard） |
 | `--nginx-version` | `NGINX_VERSION` | `1.30.4` | nginx 版本号 |
-| `--openresty-version` | `OPENRESTY_VERSION` | `1.29.2.5` | OpenResty 版本号 |
+| `--openresty-version` | `OPENRESTY_VERSION` | `1.25.3.2` | OpenResty 版本号 |
 | `--output` | `OUTPUT_DIR` | `/opt/dist` | 产物输出目录 |
 | `--jobs` | `NGINX_JOBS` | `nproc` | 编译并行数 |
 
@@ -94,7 +94,7 @@ dist/
 │   ├── nginx                # 可直接替换线上 nginx 的二进制
 │   ├── nginx-V.txt          # ./configure 完整参数记录
 │   └── ngx_auto_config.h
-└── openresty-1.29.2.5/      # OpenResty nginx 二进制
+└── openresty-1.25.3.2/      # OpenResty nginx 二进制
     ├── nginx
     └── nginx-V.txt
 ```
@@ -147,11 +147,16 @@ echo 'events {} http { server { listen 8080; } }' > /etc/nginx/conf/nginx.conf
 ./dist/nginx-1.30.4-std/nginx -t -c /etc/nginx/conf/nginx.conf
 
 # 冒烟 3：OpenResty 同理
-./dist/openresty-1.29.2.5/nginx -t -c /usr/local/openresty/nginx/conf/nginx.conf
+./dist/openresty-1.25.3.2/nginx -t -c /usr/local/openresty/nginx/conf/nginx.conf
 ```
 
 ## 已知环境注意事项
 
+- **OpenResty 版本兼容性**：OpenResty 1.27+/1.29+ 的 lua 模块引用了 OpenSSL 1.1+ 的新函数
+  （如 `SSL_SESSION_is_resumable`），而 CentOS 7 系统自带 OpenSSL 1.0.2k 没有这些函数，链接会失败。
+  CentOS 7 环境请使用 **OpenResty 1.25.3.2**（官方最后一批兼容 OpenSSL 1.0.2 的稳定版，nginx core 1.25.3）。
+- 新版 OpenResty 内置 lua-cjson 使用 C99 语法，CentOS 7 的 gcc 4.8.5 默认 C90 会报错，
+  build-nginx.sh 已通过 sed 给生成的子模块 Makefile 追加 `-std=gnu99` 自动修复。
 - 测试服务器 docker daemon 中配置的阿里云镜像加速器已停服（2024 年 ACR 个人版调整），
   直连 `registry-1.docker.io` 会超时；`docker.1ms.run` / `docker.m.daocloud.io` 可作临时加速。
 - 这也正是推荐改用云端 CI（CNB / GitHub Actions）构建的原因。

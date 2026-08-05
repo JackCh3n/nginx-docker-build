@@ -11,7 +11,7 @@
 #
 # 产物：Actions 页面 -> 本次运行 -> Artifacts -> nginx-binaries 下载
 #   dist/nginx-1.30.4-std/nginx   标准 nginx（prefix=/etc/nginx）
-#   dist/openresty-1.29.2.5/nginx OpenResty
+#   dist/openresty-1.25.3.2/nginx OpenResty（兼容 CentOS 7 OpenSSL 1.0.2）
 # =============================================================================
 name: build-nginx
 
@@ -31,9 +31,9 @@ on:
         required: false
         default: "1.30.4"
       openresty-version:
-        description: "OpenResty 版本号"
+        description: "OpenResty 版本号（CentOS 7 请用兼容 OpenSSL 1.0.2 的 1.25.x）"
         required: false
-        default: "1.29.2.5"
+        default: "1.25.3.2"
   push:
     branches: [main]
 
@@ -44,7 +44,7 @@ jobs:
       PREFIX: ${{ github.event.inputs.prefix || '/etc/nginx' }}
       CONF_PATH: ${{ github.event.inputs.conf-path || '/etc/nginx/conf/nginx.conf' }}
       NGINX_VERSION: ${{ github.event.inputs.nginx-version || '1.30.4' }}
-      OPENRESTY_VERSION: ${{ github.event.inputs.openresty-version || '1.29.2.5' }}
+      OPENRESTY_VERSION: ${{ github.event.inputs.openresty-version || '1.25.3.2' }}
     steps:
       - uses: actions/checkout@v4
 
