@@ -2,13 +2,13 @@
 # nginx-docker-build · CNB (cnb.cool) 云原生构建流水线
 #
 # 版本语义（主线 vs 稳定版，与 GitHub Actions 一致）：
-#   - 主线版本：任意分支 push 自动构建默认两套（nginx 1.30.4 + OpenResty 1.25.3.2），
-#     发布到固定 Release 标签 `latest`（每次构建覆盖更新）
+#   - 主线版本：main / master 分支 push 自动构建默认两套
+#     （nginx 1.30.4 + OpenResty 1.25.3.2），发布到固定 Release 标签 `latest`
 #   - 稳定版本：打 git tag（vNginx-1.30.4 / vOpenResty-1.25.3.2）触发 tag_push，
 #     从 tag 名解析出要构建的版本，只构建对应那一套，发布到同名 tag（固化）
 #
-# 注意：CNB 语法中 tag_push 是"触发事件"，必须嵌套在触发分支（$ 兜底）下，
-#       不能作为顶级 key；构建容器由本仓库 Dockerfile 构建（已含 curl）。
+# 结构说明：CNB 的 tag_push 是顶级事件（与 main:/master: 平级，参考官方示例）；
+#           构建容器由本仓库 Dockerfile 构建（已含 curl）。
 # =============================================================================
 
 # ── 公共构建环境（YAML 锚点复用） ──────────────────────────────────────────
@@ -25,6 +25,8 @@
   script: |
     set -e
     TAG="${TAG_NAME:-latest}"
+    echo ">>> CNB_TOKEN 可用: $([ -n "${CNB_TOKEN:-}" ] && echo yes || echo no)"
+    echo ">>> CNB_REPO_SLUG: ${CNB_REPO_SLUG:-<empty>}"
     echo ">>> 检查/创建 Release: ${TAG}"
     EXIST=$(curl -s -m 30 \
       -H "Authorization: Bearer ${CNB_TOKEN}" \
@@ -46,191 +48,178 @@
       echo
     fi
 
-# ── $ 兜底分支：所有分支 push（主线）+ 所有 tag push（稳定版） ───────────
-$:
+# ── 主线 stages（main/master 共用） ─────────────────────────────────────────
+.mainline-stages: &mainline-stages
+  - name: build-standard-nginx
+    script: |
+      set -e
+      bash /usr/local/bin/build-nginx.sh \
+        --variant standard \
+        --prefix /etc/nginx \
+        --conf-path /etc/nginx/conf/nginx.conf \
+        --nginx-version 1.30.4 \
+        --output "$PWD/dist"
+  - name: build-openresty
+    script: |
+      set -e
+      bash /usr/local/bin/build-nginx.sh \
+        --variant openresty \
+        --openresty-version 1.25.3.2 \
+        --output "$PWD/dist"
+  - name: list-and-check
+    script: |
+      set -e
+      ls -lhR dist/
+      for d in dist/*/; do
+        echo "===== $d ====="
+        if [ -d "$d/luajit" ]; then
+          LD_LIBRARY_PATH="$d/luajit/lib" "$d/nginx" -V 2>&1 | head -3
+        else
+          "$d/nginx" -V 2>&1 | head -3
+        fi
+      done
+  - name: package
+    script: |
+      set -e
+      cd dist
+      for d in */; do tar czf "${d%/}.tar.gz" "${d%/}"; done
+      ls -lh *.tar.gz
+  - name: gen-notes
+    script: |
+      cat > /tmp/RELEASE_NOTES.md <<EOF
+      ## Mainline (latest)
+
+      Auto-built on every push. Rolling update.
+
+      | Type | Version | File |
+      |------|---------|------|
+      | Standard nginx | 1.30.4 | nginx-1.30.4-std.tar.gz |
+      | OpenResty | 1.25.3.2 | openresty-1.25.3.2.tar.gz |
+
+      Build env: Docker CentOS 7.6.1810 (glibc 2.17 / gcc 4.8.5 / OpenSSL 1.0.2k-fips)
+      Config paths: /etc/nginx/conf/nginx.conf / /usr/local/openresty/nginx/conf/nginx.conf
+      EOF
+  - name: ensure-release
+    <<: *ensure-release
+  - name: upload-attachments
+    image: cnbcool/attachments:latest
+    settings:
+      tag: latest
+      attachments:
+        - "./dist/nginx-1.30.4-std.tar.gz"
+        - "./dist/openresty-1.25.3.2.tar.gz"
+
+# ── 稳定版 stages（tag_push 共用） ──────────────────────────────────────────
+.stable-stages: &stable-stages
+  - name: resolve-tag
+    script: |
+      set -e
+      TAG="${CNB_BRANCH:-${CI_COMMIT_TAG:-}}"
+      echo ">>> 触发 tag: ${TAG}"
+      case "$TAG" in
+        vNginx-*)
+          echo "##[set-output TAG=${TAG}]"
+          echo "##[set-output VARIANT=standard]"
+          echo "##[set-output VERSION=${TAG#vNginx-}]"
+          ;;
+        vOpenResty-*)
+          echo "##[set-output TAG=${TAG}]"
+          echo "##[set-output VARIANT=openresty]"
+          echo "##[set-output VERSION=${TAG#vOpenResty-}]"
+          ;;
+        *)
+          echo ">>> 忽略非版本 tag: ${TAG}"
+          exit 0
+          ;;
+      esac
+    exports:
+      TAG: TAG_NAME
+      VARIANT: BUILD_VARIANT
+      VERSION: BUILD_VERSION
+  - name: build-stable-binary
+    script: |
+      set -e
+      echo ">>> 构建变体: ${BUILD_VARIANT}, 版本: ${BUILD_VERSION}"
+      if [ "${BUILD_VARIANT}" = "standard" ]; then
+        bash /usr/local/bin/build-nginx.sh \
+          --variant standard \
+          --prefix /etc/nginx \
+          --conf-path /etc/nginx/conf/nginx.conf \
+          --nginx-version "${BUILD_VERSION}" \
+          --output "$PWD/dist"
+      else
+        bash /usr/local/bin/build-nginx.sh \
+          --variant openresty \
+          --openresty-version "${BUILD_VERSION}" \
+          --output "$PWD/dist"
+      fi
+  - name: list-and-check
+    script: |
+      set -e
+      ls -lhR dist/
+      for d in dist/*/; do
+        echo "===== $d ====="
+        if [ -d "$d/luajit" ]; then
+          LD_LIBRARY_PATH="$d/luajit/lib" "$d/nginx" -V 2>&1 | head -3
+        else
+          "$d/nginx" -V 2>&1 | head -3
+        fi
+      done
+  - name: package
+    script: |
+      set -e
+      cd dist
+      for d in */; do tar czf "${d%/}.tar.gz" "${d%/}"; done
+      ls -lh *.tar.gz
+  - name: gen-notes
+    script: |
+      if [ "${BUILD_VARIANT}" = "standard" ]; then
+        cat > /tmp/RELEASE_NOTES.md <<EOF
+        ## Stable nginx ${BUILD_VERSION}
+
+        Triggered by git tag ${TAG_NAME}. Fixed version.
+
+        - Asset: nginx-${BUILD_VERSION}-std.tar.gz
+        - Config path: /etc/nginx/conf/nginx.conf
+        - Build env: Docker CentOS 7.6.1810 (glibc 2.17 / gcc 4.8.5 / OpenSSL 1.0.2k-fips)
+        EOF
+      else
+        cat > /tmp/RELEASE_NOTES.md <<EOF
+        ## Stable OpenResty ${BUILD_VERSION}
+
+        Triggered by git tag ${TAG_NAME}. Fixed version.
+
+        - Asset: openresty-${BUILD_VERSION}.tar.gz
+        - Config path: /usr/local/openresty/nginx/conf/nginx.conf
+        - Includes luajit / lualib / site runtime
+        - Build env: Docker CentOS 7.6.1810 (glibc 2.17 / gcc 4.8.5 / OpenSSL 1.0.2k-fips)
+        EOF
+      fi
+  - name: ensure-release
+    <<: *ensure-release
+  - name: upload-attachments
+    image: cnbcool/attachments:latest
+    settings:
+      tag: $TAG_NAME
+      attachments:
+        - "./dist/nginx-${BUILD_VERSION}-std.tar.gz"
+        - "./dist/openresty-${BUILD_VERSION}.tar.gz"
+
+# ── 主线：main / master 分支 push ───────────────────────────────────────────
+main:
   push:
     - name: build-mainline
       <<: *build-env
-      stages:
-        # 构建标准 nginx（prefix=/etc/nginx）
-        - name: build-standard-nginx
-          script: |
-            set -e
-            bash /usr/local/bin/build-nginx.sh \
-              --variant standard \
-              --prefix /etc/nginx \
-              --conf-path /etc/nginx/conf/nginx.conf \
-              --nginx-version 1.30.4 \
-              --output "$PWD/dist"
+      stages: *mainline-stages
 
-        # 构建 OpenResty（prefix=/usr/local/openresty）
-        - name: build-openresty
-          script: |
-            set -e
-            bash /usr/local/bin/build-nginx.sh \
-              --variant openresty \
-              --openresty-version 1.25.3.2 \
-              --output "$PWD/dist"
-
-        # 冒烟检查
-        - name: list-and-check
-          script: |
-            set -e
-            ls -lhR dist/
-            for d in dist/*/; do
-              echo "===== $d ====="
-              if [ -d "$d/luajit" ]; then
-                LD_LIBRARY_PATH="$d/luajit/lib" "$d/nginx" -V 2>&1 | head -3
-              else
-                "$d/nginx" -V 2>&1 | head -3
-              fi
-            done
-
-        # 打包
-        - name: package
-          script: |
-            set -e
-            cd dist
-            for d in */; do tar czf "${d%/}.tar.gz" "${d%/}"; done
-            ls -lh *.tar.gz
-
-        # 生成 Release 描述
-        - name: gen-notes
-          script: |
-            cat > /tmp/RELEASE_NOTES.md <<EOF
-            ## Mainline (latest)
-
-            Auto-built on every push. Rolling update.
-
-            | Type | Version | File |
-            |------|---------|------|
-            | Standard nginx | 1.30.4 | nginx-1.30.4-std.tar.gz |
-            | OpenResty | 1.25.3.2 | openresty-1.25.3.2.tar.gz |
-
-            Build env: Docker CentOS 7.6.1810 (glibc 2.17 / gcc 4.8.5 / OpenSSL 1.0.2k-fips)
-            Config paths: /etc/nginx/conf/nginx.conf / /usr/local/openresty/nginx/conf/nginx.conf
-            EOF
-
-        # 创建/更新 latest Release（幂等）
-        - name: ensure-release
-          <<: *ensure-release
-
-        # 上传附件（明确文件列表）
-        - name: upload-attachments
-          image: cnbcool/attachments:latest
-          settings:
-            tag: latest
-            attachments:
-              - "./dist/nginx-1.30.4-std.tar.gz"
-              - "./dist/openresty-1.25.3.2.tar.gz"
-
-  tag_push:
-    - name: build-stable
+master:
+  push:
+    - name: build-mainline
       <<: *build-env
-      stages:
-        # 解析 tag -> 构建目标（variant / version）
-        - name: resolve-tag
-          script: |
-            set -e
-            TAG="${CNB_BRANCH:-${CI_COMMIT_TAG:-}}"
-            echo ">>> 触发 tag: ${TAG}"
-            case "$TAG" in
-              vNginx-*)
-                echo "##[set-output TAG=${TAG}]"
-                echo "##[set-output VARIANT=standard]"
-                echo "##[set-output VERSION=${TAG#vNginx-}]"
-                ;;
-              vOpenResty-*)
-                echo "##[set-output TAG=${TAG}]"
-                echo "##[set-output VARIANT=openresty]"
-                echo "##[set-output VERSION=${TAG#vOpenResty-}]"
-                ;;
-              *)
-                echo ">>> 忽略非版本 tag: ${TAG}"
-                exit 0
-                ;;
-            esac
-          exports:
-            TAG: TAG_NAME
-            VARIANT: BUILD_VARIANT
-            VERSION: BUILD_VERSION
+      stages: *mainline-stages
 
-        # 按 tag 解析出的变体构建
-        - name: build-stable-binary
-          script: |
-            set -e
-            echo ">>> 构建变体: ${BUILD_VARIANT}, 版本: ${BUILD_VERSION}"
-            if [ "${BUILD_VARIANT}" = "standard" ]; then
-              bash /usr/local/bin/build-nginx.sh \
-                --variant standard \
-                --prefix /etc/nginx \
-                --conf-path /etc/nginx/conf/nginx.conf \
-                --nginx-version "${BUILD_VERSION}" \
-                --output "$PWD/dist"
-            else
-              bash /usr/local/bin/build-nginx.sh \
-                --variant openresty \
-                --openresty-version "${BUILD_VERSION}" \
-                --output "$PWD/dist"
-            fi
-
-        # 冒烟检查
-        - name: list-and-check
-          script: |
-            set -e
-            ls -lhR dist/
-            for d in dist/*/; do
-              echo "===== $d ====="
-              if [ -d "$d/luajit" ]; then
-                LD_LIBRARY_PATH="$d/luajit/lib" "$d/nginx" -V 2>&1 | head -3
-              else
-                "$d/nginx" -V 2>&1 | head -3
-              fi
-            done
-
-        # 打包
-        - name: package
-          script: |
-            set -e
-            cd dist
-            for d in */; do tar czf "${d%/}.tar.gz" "${d%/}"; done
-            ls -lh *.tar.gz
-
-        # 生成 Release 描述
-        - name: gen-notes
-          script: |
-            if [ "${BUILD_VARIANT}" = "standard" ]; then
-              cat > /tmp/RELEASE_NOTES.md <<EOF
-              ## Stable nginx ${BUILD_VERSION}
-
-              Triggered by git tag ${TAG_NAME}. Fixed version.
-
-              - Asset: nginx-${BUILD_VERSION}-std.tar.gz
-              - Config path: /etc/nginx/conf/nginx.conf
-              - Build env: Docker CentOS 7.6.1810 (glibc 2.17 / gcc 4.8.5 / OpenSSL 1.0.2k-fips)
-              EOF
-            else
-              cat > /tmp/RELEASE_NOTES.md <<EOF
-              ## Stable OpenResty ${BUILD_VERSION}
-
-              Triggered by git tag ${TAG_NAME}. Fixed version.
-
-              - Asset: openresty-${BUILD_VERSION}.tar.gz
-              - Config path: /usr/local/openresty/nginx/conf/nginx.conf
-              - Includes luajit / lualib / site runtime
-              - Build env: Docker CentOS 7.6.1810 (glibc 2.17 / gcc 4.8.5 / OpenSSL 1.0.2k-fips)
-              EOF
-            fi
-
-        # 创建同名稳定版 Release（幂等）
-        - name: ensure-release
-          <<: *ensure-release
-
-        # 上传附件（按 BUILD_VERSION 变量明确指向文件）
-        - name: upload-attachments
-          image: cnbcool/attachments:latest
-          settings:
-            tag: $TAG_NAME
-            attachments:
-              - "./dist/nginx-${BUILD_VERSION}-std.tar.gz"
-              - "./dist/openresty-${BUILD_VERSION}.tar.gz"
+# ── 稳定版：git tag 推送（顶级事件） ────────────────────────────────────────
+tag_push:
+  - name: build-stable
+    <<: *build-env
+    stages: *stable-stages
