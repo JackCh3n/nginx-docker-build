@@ -88,13 +88,15 @@ docker run --rm -v "$PWD/dist:/opt/dist" \
 
 ## 构建产物
 
+两个平台的 Release 附件均提供 tar.gz 包（GitHub: Actions 页面手动运行或 push main 触发；CNB: push 任意分支触发）：
+
 ```
 dist/
-├── nginx-1.30.4-std/        # 标准 nginx 二进制 + 编译参数
-│   ├── nginx                # 可直接替换线上 nginx 的二进制
-│   ├── nginx-V.txt          # ./configure 完整参数记录
+├── nginx-1.30.4-std.tar.gz     # 标准 nginx（prefix=/etc/nginx）
+│   ├── nginx                   # 可直接替换线上 nginx 的二进制
+│   ├── nginx-V.txt             # ./configure 完整参数记录
 │   └── ngx_auto_config.h
-└── openresty-1.25.3.2/      # OpenResty nginx 二进制
+└── openresty-1.25.3.2.tar.gz   # OpenResty（prefix=/usr/local/openresty）
     ├── nginx
     └── nginx-V.txt
 ```
