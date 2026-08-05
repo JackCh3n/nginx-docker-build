@@ -14,14 +14,14 @@ RUN set -eux; \
     sed -i 's|^baseurl=http://vault.centos.org|baseurl=http://vault.centos.org|g' /etc/yum.repos.d/CentOS-Base.repo 2>/dev/null || true
 
 # 安装 nginx / openresty 编译所需依赖（对应生产 CentOS 7.6 的 gcc 4.8.5 / glibc 2.17 工具链）
-# perl-IPC-Cmd / perl-Data-Dumper / perl-File-Fetch：OpenSSL 3.x 的 Configure 脚本需要
-# （CentOS 7 默认 perl 5.16 不带 IPC::Cmd，缺少会报 "Can't locate IPC/Cmd.pm"）
+# perl-IPC-Cmd / perl-Data-Dumper / perl-File-Fetch / perl-Time-Piece：OpenSSL 3.x 的
+# Configure 脚本需要（CentOS 7 默认 perl 5.16 不带这些，缺少会报 Can't locate 某模块）
 RUN yum install -y \
         gcc gcc-c++ make \
         pcre pcre-devel \
         zlib zlib-devel \
         openssl openssl-devel \
-        perl perl-IPC-Cmd perl-Data-Dumper perl-File-Fetch \
+        perl perl-IPC-Cmd perl-Data-Dumper perl-File-Fetch perl-Time-Piece \
         wget tar \
     && yum clean all
 
