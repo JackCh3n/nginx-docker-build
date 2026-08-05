@@ -161,13 +161,16 @@ build_openresty() {
   mkdir -p "${outdir}"
   cp /usr/local/openresty/nginx/sbin/nginx "${outdir}/nginx"
   cp /usr/local/openresty/nginx/sbin/nginx "${outdir}/openresty"
-  # 拷贝 luajit 运行时库：OpenResty 的 nginx 二进制动态链接 libluajit-5.1.so.2，
-  # 打包带上它才能保证二进制可独立运行（平滑升级时生产环境的
-  # /usr/local/openresty/luajit/lib 已有该库，直接替换 sbin/nginx 即可）
-  if [ -d /usr/local/openresty/luajit ]; then
-    cp -a /usr/local/openresty/luajit "${outdir}/luajit"
-    echo ">>> [openresty] 已附带 luajit 运行时库"
-  fi
+  # 拷贝运行时依赖目录：OpenResty 的 nginx 二进制动态链接 libluajit-5.1.so.2，
+  # 且 ngx_lua v0.10.16+ 强制要求 lua-resty-core（resty.core）存在。
+  # 打包 luajit + lualib + site 构成完整运行环境，解压到 /usr/local/openresty 即完整可用；
+  # 平滑升级时生产环境这些目录已存在，直接替换 sbin/nginx 即可。
+  for d in luajit lualib site; do
+    if [ -d "/usr/local/openresty/${d}" ]; then
+      cp -a "/usr/local/openresty/${d}" "${outdir}/${d}"
+    fi
+  done
+  echo ">>> [openresty] 已附带运行时目录: $(ls "${outdir}")"
   "${outdir}/nginx" -V 2>&1 > "${outdir}/nginx-V.txt" || true
   echo ">>> [openresty] 完成: ${outdir}/nginx"
 }
