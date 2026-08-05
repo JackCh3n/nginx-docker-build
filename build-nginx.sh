@@ -38,6 +38,13 @@ OPENRESTY_VERSION="${OPENRESTY_VERSION:-1.25.3.2}"
 # 注意：OpenSSL 3.x 默认 security level 2（禁 TLS1.0/1.1/弱算法），上线前需评估客户端兼容性；
 #       且 OpenSSL 3.5 官方不再测试 RHEL7(glibc 2.17/gcc 4.8.5)，若编译失败可退回 3.0.x LTS。
 OPENSSL_VERSION="${OPENSSL_VERSION:-}"
+OUTPUT="${OUTPUT_DIR:-/opt/dist}"
+# bash 4.2 (CentOS 7) 在 set -u 下，${VAR:-$(cmd)} 形式的"默认值+命令替换"会误报
+# unbound variable，故拆开赋值（nproc 不可用时回退 1）
+JOBS="${NGINX_JOBS-}"
+if [ -z "$JOBS" ]; then
+  JOBS="$(nproc 2>/dev/null || echo 1)"
+fi
 
 while [ $# -gt 0 ]; do
   case "$1" in
