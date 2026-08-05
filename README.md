@@ -176,11 +176,35 @@ mv /etc/nginx/sbin/nginx.bak.20260701 /etc/nginx/sbin/nginx
 /usr/local/openresty/nginx/sbin/nginx -t  # 自动读取 /usr/local/openresty/nginx/conf/nginx.conf
 ```
 
+## OpenSSL 高版本方案（解决新版 OpenResty 兼容性问题）
+
+**结论：可以修复。** OpenResty 新版（1.27+/1.29+/1.31+）的 lua 模块引用 OpenSSL 1.1+ 新函数
+（`SSL_SESSION_is_resumable`、`SSL_get_client_random` 等），系统自带 1.0.2k 没有这些函数。
+通过 `--openssl-version` **静态编入**高版本 OpenSSL 即可解决，已实测通过：
+
+```
+✅ OpenResty 1.31.1.1 + OpenSSL 3.5.7 (LTS)  在 CentOS 7.6 容器编译成功（Release: vOpenResty-1.31.1.1）
+```
+
+**用法（GitHub Actions 手动触发输入参数）：**
+
+| 输入 | 值 | 说明 |
+|---|---|---|
+| openresty-version | 1.31.1.1 | 新版 OpenResty |
+| openssl-version | 3.5.7 | 静态编入 OpenSSL 3.5 LTS（EOL 2030-04） |
+
+**注意事项：**
+- OpenSSL 3.x 默认 security level 2：禁 TLS1.0/1.1、禁 SHA1 证书链、禁弱 DH——**内网若有老旧终端可能连不上**，上线前需评估客户端兼容性
+- 若生产有等保/FIPS 要求：OpenSSL 3.x 的 FIPS 机制为 provider 模式（与 1.0.2k-fips 不同），需按 OpenSSL 3.0.9 FIPS provider 流程评估
+- OpenSSL 3.5 编译需额外 perl 模块（IPC::Cmd、Time::Piece 等），Dockerfile 已内置
+- 若 3.5.x 编译有问题可退回 3.0.x LTS（`openssl-version: 3.0.21`）
+- 静态编入后二进制自带 OpenSSL，不再依赖系统 libssl.so.10
+
 ## 已知环境注意事项
 
-- **OpenResty 版本兼容性**：OpenResty 1.27+/1.29+ 的 lua 模块引用了 OpenSSL 1.1+ 的新函数
-  （如 `SSL_SESSION_is_resumable`），而 CentOS 7 系统自带 OpenSSL 1.0.2k 没有这些函数，链接会失败。
-  CentOS 7 环境请使用 **OpenResty 1.25.3.2**（官方最后一批兼容 OpenSSL 1.0.2 的稳定版，nginx core 1.25.3）。
+- **OpenResty 版本兼容性**（两套方案）：
+  1. **默认方案**：OpenResty **1.25.3.2**（官方最后一批可直接链接系统 OpenSSL 1.0.2 的稳定版，nginx core 1.25.3）
+  2. **新版方案**：OpenResty 1.31.1.1 + 静态编入 OpenSSL 3.5.7（见上文，需评估 TLS/FIPS 兼容性）
 - 新版 OpenResty 内置 lua-cjson 使用 C99 语法，CentOS 7 的 gcc 4.8.5 默认 C90 会报错，
   build-nginx.sh 已通过 sed 给生成的子模块 Makefile 追加 `-std=gnu99` 自动修复。
 - OpenResty 的 nginx 二进制动态链接 `libluajit-5.1.so.2`，且 ngx_lua v0.10.16+ 强制要求
