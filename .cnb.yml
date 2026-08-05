@@ -72,6 +72,15 @@ $:
               "$f" -V 2>&1 | head -3
             done
 
+        # 打包二进制为 tar.gz（附件上传仅支持文件，不支持目录/glob 目录）
+        - name: package
+          script: |
+            set -e
+            cd dist
+            tar czf nginx-1.30.4-std.tar.gz nginx-1.30.4-std
+            tar czf openresty-1.25.3.2.tar.gz openresty-1.25.3.2
+            ls -lh *.tar.gz
+
         # 生成 Release 描述
         - name: gen-release-notes
           script: |
@@ -84,19 +93,21 @@ $:
 
             | 类型 | 配置路径 | 文件 |
             |------|----------|------|
-            | 标准 nginx 1.30.4 | /etc/nginx/conf/nginx.conf | nginx-1.30.4-std/nginx |
-            | OpenResty 1.25.3.2 | /usr/local/openresty/nginx/conf/nginx.conf | openresty-1.25.3.2/nginx |
+            | 标准 nginx 1.30.4 | /etc/nginx/conf/nginx.conf | nginx-1.30.4-std.tar.gz |
+            | OpenResty 1.25.3.2 | /usr/local/openresty/nginx/conf/nginx.conf | openresty-1.25.3.2.tar.gz |
 
             ### 使用
 
             \`\`\`bash
             # 标准 nginx 服务器：替换 /etc/nginx/sbin/nginx 前先备份并 -t 校验
             cp /etc/nginx/sbin/nginx /etc/nginx/sbin/nginx.bak
+            tar xzf nginx-1.30.4-std.tar.gz
             cp nginx-1.30.4-std/nginx /etc/nginx/sbin/nginx.new
             /etc/nginx/sbin/nginx.new -t
 
             # OpenResty 服务器
             cp /usr/local/openresty/nginx/sbin/nginx /usr/local/openresty/nginx/sbin/nginx.bak
+            tar xzf openresty-1.25.3.2.tar.gz
             cp openresty-1.25.3.2/nginx /usr/local/openresty/nginx/sbin/nginx.new
             /usr/local/openresty/nginx/sbin/nginx.new -t
             \`\`\`
@@ -114,13 +125,14 @@ $:
           exports:
             version: RELEASE_VERSION
 
-        # 上传产物为 Release 附件
+        # 上传打包好的二进制文件为 Release 附件（明确指向 .tar.gz 文件）
         - name: upload-attachments
           image: cnbcool/attachments:latest
           settings:
             tag: $RELEASE_VERSION
             attachments:
-              - "./dist/*"
+              - "./dist/nginx-1.30.4-std.tar.gz"
+              - "./dist/openresty-1.25.3.2.tar.gz"
       endStages:
         - name: summary
           script: |
