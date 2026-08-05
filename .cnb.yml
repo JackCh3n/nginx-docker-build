@@ -155,28 +155,14 @@
       ls -lh *.tar.gz
   - name: gen-notes
     script: |
-      # 生成到工作区相对路径 RELEASE_NOTES.md，git:release 插件在工作区读取
+      # 生成到工作区相对路径 RELEASE_NOTES.md（git:release 插件在工作区读取）
+      # 注意：不用 heredoc（YAML 缩进会导致 EOF 结束符不在行首，bash 报 syntax error），改用 printf
       if [ "${BUILD_VARIANT}" = "standard" ]; then
-        cat > RELEASE_NOTES.md <<EOF
-        ## Stable nginx ${BUILD_VERSION}
-
-        Triggered by git tag ${TAG_NAME}. Fixed version.
-
-        - Asset: nginx-${BUILD_VERSION}-std.tar.gz
-        - Config path: /etc/nginx/conf/nginx.conf
-        - Build env: Docker CentOS 7.6.1810 (glibc 2.17 / gcc 4.8.5 / OpenSSL 1.0.2k-fips)
-        EOF
+        printf '## Stable nginx %s\n\nTriggered by git tag %s. Fixed version.\n\n- Asset: nginx-%s-std.tar.gz\n- Config path: /etc/nginx/conf/nginx.conf\n- Build env: Docker CentOS 7.6.1810 (glibc 2.17 / gcc 4.8.5 / OpenSSL 1.0.2k-fips)\n' \
+          "${BUILD_VERSION}" "${TAG_NAME}" "${BUILD_VERSION}" > RELEASE_NOTES.md
       else
-        cat > RELEASE_NOTES.md <<EOF
-        ## Stable OpenResty ${BUILD_VERSION}
-
-        Triggered by git tag ${TAG_NAME}. Fixed version.
-
-        - Asset: openresty-${BUILD_VERSION}.tar.gz
-        - Config path: /usr/local/openresty/nginx/conf/nginx.conf
-        - Includes luajit / lualib / site runtime
-        - Build env: Docker CentOS 7.6.1810 (glibc 2.17 / gcc 4.8.5 / OpenSSL 1.0.2k-fips)
-        EOF
+        printf '## Stable OpenResty %s\n\nTriggered by git tag %s. Fixed version.\n\n- Asset: openresty-%s.tar.gz\n- Config path: /usr/local/openresty/nginx/conf/nginx.conf\n- Includes luajit / lualib / site runtime\n- Build env: Docker CentOS 7.6.1810 (glibc 2.17 / gcc 4.8.5 / OpenSSL 1.0.2k-fips)\n' \
+          "${BUILD_VERSION}" "${TAG_NAME}" "${BUILD_VERSION}" > RELEASE_NOTES.md
       fi
   - name: create-release
     type: git:release
