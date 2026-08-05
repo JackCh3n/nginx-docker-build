@@ -10,7 +10,7 @@
 #     --nginx-version 1.30.4
 #
 #   docker run --rm -v /opt/nginx-dist:/opt/dist nginx-builder:7.6 \
-#     --variant openresty --openresty-version 1.25.3.2
+#     --variant openresty --openresty-version 1.31.1.1 --openssl-version 3.5.7
 #
 # 参数（均可换成同名环境变量：NGINX_PREFIX / NGINX_CONF_PATH / ...）：
 #   --variant            standard | openresty   (默认 standard)
@@ -18,6 +18,7 @@
 #   --conf-path          配置文件路径            (标准 nginx，默认 $prefix/conf/nginx.conf)
 #   --nginx-version      nginx 版本号            (默认 1.30.4)
 #   --openresty-version  OpenResty 版本号        (默认 1.25.3.2)
+#   --openssl-version    OpenSSL 版本号          (默认空=用系统 openssl；设置则下载源码静态编入)
 #   --output             产物输出目录            (默认 /opt/dist)
 #   --jobs               编译并行数              (默认 nproc)
 # =============================================================
@@ -28,12 +29,15 @@ VARIANT="${NGINX_VARIANT:-standard}"
 PREFIX="${NGINX_PREFIX:-/etc/nginx}"
 CONF_PATH="${NGINX_CONF_PATH:-}"
 NGINX_VERSION="${NGINX_VERSION:-1.30.4}"
-# 注意：OpenResty 1.27+/1.29+ 的 lua 模块引用了 OpenSSL 1.1+ 的新函数
-# （SSL_SESSION_is_resumable 等），而 CentOS 7 系统自带 OpenSSL 1.0.2k 没有这些函数，
-# 会链接失败。因此 CentOS 7 环境请使用官方最后一批兼容版本 1.25.3.2。
+# 默认 OpenResty 版本：1.25.3.2（官方最后一批可直接链接系统 OpenSSL 1.0.2 的稳定版）。
+# 若想用新版 OpenResty（1.29+/1.31+，其 lua 模块引用 OpenSSL 1.1+ 新函数），
+# 必须配合 --openssl-version 静态编入 OpenSSL 1.1.1+/3.x，详见 --openssl-version 说明。
 OPENRESTY_VERSION="${OPENRESTY_VERSION:-1.25.3.2}"
-OUTPUT="${OUTPUT_DIR:-/opt/dist}"
-JOBS="${NGINX_JOBS:-$(nproc)}"
+# OpenSSL 版本：留空则使用 CentOS 7 系统 openssl（动态链接 libssl.so.10）；
+# 指定版本号（如 3.5.7）则下载 openssl 源码，configure 时 --with-openssl 静态编入二进制。
+# 注意：OpenSSL 3.x 默认 security level 2（禁 TLS1.0/1.1/弱算法），上线前需评估客户端兼容性；
+#       且 OpenSSL 3.5 官方不再测试 RHEL7(glibc 2.17/gcc 4.8.5)，若编译失败可退回 3.0.x LTS。
+OPENSSL_VERSION="${OPENSSL_VERSION:-}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -42,6 +46,7 @@ while [ $# -gt 0 ]; do
     --conf-path)          CONF_PATH="$2"; shift 2 ;;
     --nginx-version)      NGINX_VERSION="$2"; shift 2 ;;
     --openresty-version)  OPENRESTY_VERSION="$2"; shift 2 ;;
+    --openssl-version)    OPENSSL_VERSION="$2"; shift 2 ;;
     --output)             OUTPUT="$2"; shift 2 ;;
     --jobs)               JOBS="$2"; shift 2 ;;
     *) echo "[ERROR] 未知参数: $1"; exit 1 ;;
@@ -57,6 +62,7 @@ echo "  variant      : $VARIANT"
 echo "  prefix       : $PREFIX"
 echo "  conf-path    : $CONF_PATH"
 echo "  版本          : nginx=$NGINX_VERSION / openresty=$OPENRESTY_VERSION"
+echo "  openssl      : ${OPENSSL_VERSION:-系统自带(1.0.2k-fips)}"
 echo "  产物目录      : $OUTPUT"
 echo "  编译并行数    : $JOBS"
 echo "=============================================="
@@ -64,9 +70,21 @@ echo "=============================================="
 mkdir -p "$OUTPUT" /opt/src
 cd /opt/src
 
+# ---------- 可选：下载并静态编入指定版本 OpenSSL ----------
+OPENSSL_ARG=()
+if [ -n "$OPENSSL_VERSION" ]; then
+  echo ">>> 下载 OpenSSL ${OPENSSL_VERSION} 源码（静态编入）"
+  wget -q "https://www.openssl.org/source/openssl-${OPENSSL_VERSION}.tar.gz" \
+    || wget -q "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz" \
+    || { echo "[ERROR] OpenSSL ${OPENSSL_VERSION} 下载失败"; exit 1; }
+  tar xzf "openssl-${OPENSSL_VERSION}.tar.gz"
+  OPENSSL_ARG=(--with-openssl="/opt/src/openssl-${OPENSSL_VERSION}")
+  echo ">>> OpenSSL 源码就绪"
+fi
+
 # ---------- 通用编译参数 ----------
-# pcre 使用源码自带(静态编入二进制)；openssl/zlib 用 CentOS 7 系统库(动态链接)
-# 保证二进制在 CentOS 7.6 / 7.9 (glibc 2.17, libssl.so.10) 上均可运行
+# pcre 使用源码自带(静态编入二进制)；openssl/zlib 默认用 CentOS 7 系统库(动态链接)，
+# 或按 --openssl-version 静态编入指定 OpenSSL。保证二进制在 CentOS 7.6 / 7.9 上可运行。
 COMMON_CONFIGURE=(
   --with-pcre
   --with-http_ssl_module
@@ -95,7 +113,7 @@ build_standard() {
   tar xzf "${src}.tar.gz"
   cd "${src}"
   echo ">>> [standard] configure prefix=${PREFIX} conf-path=${CONF_PATH}"
-  ./configure "${COMMON_CONFIGURE[@]}" \
+  ./configure "${COMMON_CONFIGURE[@]}" "${OPENSSL_ARG[@]}" \
     --prefix="${PREFIX}" \
     --conf-path="${CONF_PATH}" \
     --pid-path="${PREFIX}/logs/nginx.pid" \
@@ -110,7 +128,7 @@ build_standard() {
   mkdir -p "${outdir}"
   cp "${PREFIX}/sbin/nginx" "${outdir}/nginx"
   # 记录编译参数，便于核对与平滑升级
-  ( cd /opt/src/nginx-${ver} && ./configure "${COMMON_CONFIGURE[@]}" \
+  ( cd /opt/src/nginx-${ver} && ./configure "${COMMON_CONFIGURE[@]}" "${OPENSSL_ARG[@]}" \
       --prefix="${PREFIX}" --conf-path="${CONF_PATH}" \
       --pid-path="${PREFIX}/logs/nginx.pid" \
       --error-log-path="${PREFIX}/logs/error.log" \
@@ -130,7 +148,7 @@ build_openresty() {
   tar xzf "${src}.tar.gz"
   cd "${src}"
   echo ">>> [openresty] configure prefix=/usr/local/openresty"
-  ./configure -j"${JOBS}" \
+  ./configure -j"${JOBS}" "${OPENSSL_ARG[@]}" \
     --prefix=/usr/local/openresty \
     --with-pcre \
     --with-http_ssl_module \

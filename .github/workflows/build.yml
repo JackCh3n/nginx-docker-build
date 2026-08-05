@@ -32,9 +32,13 @@ on:
         required: false
         default: "1.30.4"
       openresty-version:
-        description: "OpenResty 版本号（CentOS 7 请用兼容 OpenSSL 1.0.2 的 1.25.x）"
+        description: "OpenResty 版本号（默认1.25.3.2兼容系统OpenSSL 1.0.2；用新版需配合openssl-version）"
         required: false
         default: "1.25.3.2"
+      openssl-version:
+        description: "OpenSSL版本号（留空=系统自带1.0.2k；填如3.5.7则静态编入，可解决新版OpenResty链接问题）"
+        required: false
+        default: ""
   push:
     branches: [main]
 
@@ -49,6 +53,7 @@ jobs:
       CONF_PATH: ${{ github.event.inputs.conf-path || '/etc/nginx/conf/nginx.conf' }}
       NGINX_VERSION: ${{ github.event.inputs.nginx-version || '1.30.4' }}
       OPENRESTY_VERSION: ${{ github.event.inputs.openresty-version || '1.25.3.2' }}
+      OPENSSL_VERSION: ${{ github.event.inputs.openssl-version || '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -73,12 +78,24 @@ jobs:
 
       - name: 构建 OpenResty
         run: |
-          docker run --rm \
-            -v "$PWD/dist:/opt/dist" \
-            nginx-builder:centos7.6 \
-            --variant openresty \
-            --openresty-version "$OPENRESTY_VERSION" \
-            --output /opt/dist
+          mkdir -p dist
+          if [ -n "$OPENSSL_VERSION" ]; then
+            echo ">>> 使用 OpenSSL $OPENSSL_VERSION 静态编入"
+            docker run --rm \
+              -v "$PWD/dist:/opt/dist" \
+              nginx-builder:centos7.6 \
+              --variant openresty \
+              --openresty-version "$OPENRESTY_VERSION" \
+              --openssl-version "$OPENSSL_VERSION" \
+              --output /opt/dist
+          else
+            docker run --rm \
+              -v "$PWD/dist:/opt/dist" \
+              nginx-builder:centos7.6 \
+              --variant openresty \
+              --openresty-version "$OPENRESTY_VERSION" \
+              --output /opt/dist
+          fi
 
       - name: 冒烟检查产物
         run: |
