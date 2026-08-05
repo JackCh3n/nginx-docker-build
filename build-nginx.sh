@@ -71,14 +71,16 @@ mkdir -p "$OUTPUT" /opt/src
 cd /opt/src
 
 # ---------- 可选：下载并静态编入指定版本 OpenSSL ----------
-OPENSSL_ARG=()
+# 注意：用字符串而非数组保存 configure 参数，CentOS 7 自带 bash 4.2 在 set -u 下
+# 展开空数组会报 "unbound variable" 错误。
+OPENSSL_CONFIGURE=""
 if [ -n "$OPENSSL_VERSION" ]; then
   echo ">>> 下载 OpenSSL ${OPENSSL_VERSION} 源码（静态编入）"
   wget -q "https://www.openssl.org/source/openssl-${OPENSSL_VERSION}.tar.gz" \
     || wget -q "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz" \
     || { echo "[ERROR] OpenSSL ${OPENSSL_VERSION} 下载失败"; exit 1; }
   tar xzf "openssl-${OPENSSL_VERSION}.tar.gz"
-  OPENSSL_ARG=(--with-openssl="/opt/src/openssl-${OPENSSL_VERSION}")
+  OPENSSL_CONFIGURE="--with-openssl=/opt/src/openssl-${OPENSSL_VERSION}"
   echo ">>> OpenSSL 源码就绪"
 fi
 
@@ -113,7 +115,7 @@ build_standard() {
   tar xzf "${src}.tar.gz"
   cd "${src}"
   echo ">>> [standard] configure prefix=${PREFIX} conf-path=${CONF_PATH}"
-  ./configure "${COMMON_CONFIGURE[@]}" "${OPENSSL_ARG[@]}" \
+  ./configure "${COMMON_CONFIGURE[@]}" $OPENSSL_CONFIGURE \
     --prefix="${PREFIX}" \
     --conf-path="${CONF_PATH}" \
     --pid-path="${PREFIX}/logs/nginx.pid" \
@@ -128,7 +130,7 @@ build_standard() {
   mkdir -p "${outdir}"
   cp "${PREFIX}/sbin/nginx" "${outdir}/nginx"
   # 记录编译参数，便于核对与平滑升级
-  ( cd /opt/src/nginx-${ver} && ./configure "${COMMON_CONFIGURE[@]}" "${OPENSSL_ARG[@]}" \
+  ( cd /opt/src/nginx-${ver} && ./configure "${COMMON_CONFIGURE[@]}" $OPENSSL_CONFIGURE \
       --prefix="${PREFIX}" --conf-path="${CONF_PATH}" \
       --pid-path="${PREFIX}/logs/nginx.pid" \
       --error-log-path="${PREFIX}/logs/error.log" \
@@ -148,7 +150,7 @@ build_openresty() {
   tar xzf "${src}.tar.gz"
   cd "${src}"
   echo ">>> [openresty] configure prefix=/usr/local/openresty"
-  ./configure -j"${JOBS}" "${OPENSSL_ARG[@]}" \
+  ./configure -j"${JOBS}" $OPENSSL_CONFIGURE \
     --prefix=/usr/local/openresty \
     --with-pcre \
     --with-http_ssl_module \
