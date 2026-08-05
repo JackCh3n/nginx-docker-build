@@ -161,6 +161,13 @@ build_openresty() {
   mkdir -p "${outdir}"
   cp /usr/local/openresty/nginx/sbin/nginx "${outdir}/nginx"
   cp /usr/local/openresty/nginx/sbin/nginx "${outdir}/openresty"
+  # 拷贝 luajit 运行时库：OpenResty 的 nginx 二进制动态链接 libluajit-5.1.so.2，
+  # 打包带上它才能保证二进制可独立运行（平滑升级时生产环境的
+  # /usr/local/openresty/luajit/lib 已有该库，直接替换 sbin/nginx 即可）
+  if [ -d /usr/local/openresty/luajit ]; then
+    cp -a /usr/local/openresty/luajit "${outdir}/luajit"
+    echo ">>> [openresty] 已附带 luajit 运行时库"
+  fi
   "${outdir}/nginx" -V 2>&1 > "${outdir}/nginx-V.txt" || true
   echo ">>> [openresty] 完成: ${outdir}/nginx"
 }

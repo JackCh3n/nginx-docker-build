@@ -83,9 +83,13 @@ jobs:
       - name: 冒烟检查产物
         run: |
           ls -lhR dist/
-          for f in dist/*/nginx; do
-            echo "===== $f ====="
-            "$f" -V 2>&1 | head -3
+          for d in dist/*/; do
+            echo "===== $d ====="
+            if [ -d "$d/luajit" ]; then
+              LD_LIBRARY_PATH="$d/luajit/lib" "$d/nginx" -V 2>&1 | head -3
+            else
+              "$d/nginx" -V 2>&1 | head -3
+            fi
           done
 
       - name: 打包二进制
