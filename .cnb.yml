@@ -178,8 +178,8 @@
     settings:
       tag: $TAG_NAME
       attachments:
-        - "./dist/nginx-${BUILD_VERSION}-std.tar.gz"
-        - "./dist/openresty-${BUILD_VERSION}.tar.gz"
+        # glob 匹配实际存在的包（stable 只构建一种 variant，dist 只有对应一个 tar.gz）
+        - "./dist/*.tar.gz"
 
 # ── 主线：main / master 分支 push ───────────────────────────────────────────
 main:
