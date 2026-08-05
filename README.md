@@ -122,6 +122,10 @@ git tag vOpenResty-1.25.3.2 && git push --tags
 git tag -f vNginx-1.30.4 && git push --force --tags
 ```
 
+**CNB 平台更新规则**：CNB 的 `git:release` 插件**不幂等**——同 tag 二次推送会因 Release 已存在而失败。
+更新 CNB 稳定版前，需先在 CNB Release 页面**删除该 tag 的旧 Release**，再重新推送 tag（重新构建并上传）。
+GitHub 侧无此限制（同 tag 重跑自动覆盖文件）。
+
 稳定版 Release 附件可重复更新（GitHub 同 tag 重跑自动覆盖文件）。
 
 ## OpenSSL 高版本方案（构建新版 OpenResty）
