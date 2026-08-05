@@ -127,9 +127,6 @@ build_openresty() {
   tar xzf "${src}.tar.gz"
   cd "${src}"
   echo ">>> [openresty] configure prefix=/usr/local/openresty"
-  # 新版 OpenResty 内置 lua-cjson 等模块使用 C99 语法（for 循环内声明变量），
-  # CentOS 7 的 gcc 4.8.5 默认 C90 会编译失败，这里显式启用 gnu99
-  export CFLAGS="-std=gnu99"
   ./configure -j"${JOBS}" \
     --prefix=/usr/local/openresty \
     --with-pcre \
@@ -148,6 +145,12 @@ build_openresty() {
     --with-threads \
     --with-file-aio \
     --with-stream --with-stream_ssl_module
+  echo ">>> [openresty] 修复子模块 C99 编译（gcc 4.8.5 默认 C90）"
+  # 新版 OpenResty 内置 lua-cjson 等模块使用 C99 语法（for 循环内声明变量），
+  # 而 OpenResty 生成的子模块 Makefile 写死了 CFLAGS（-O3 -Wall -pedantic ...），
+  # 不继承环境变量 CFLAGS。这里直接给生成的 Makefile 追加 -std=gnu99。
+  # 注意：若 Makefile 存在 -pedantic，必须同时保留它，否则 -pedantic 在 C90 下仍报错。
+  find build -name Makefile -exec sed -i 's/-pedantic/-pedantic -std=gnu99/' {} \;
   echo ">>> [openresty] make -j${JOBS}"
   make -j"${JOBS}"
   make install
