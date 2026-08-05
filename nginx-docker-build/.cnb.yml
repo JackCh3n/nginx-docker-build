@@ -1,0 +1,127 @@
+# =============================================================================
+# nginx-docker-build · CNB (cnb.cool) 云原生构建流水线
+#
+# 在 Docker 模拟的 CentOS 7.6.1810 (x86_64) 环境中编译两套 nginx 二进制：
+#   1) 标准 nginx    prefix=/etc/nginx        conf=/etc/nginx/conf/nginx.conf
+#   2) OpenResty     prefix=/usr/local/openresty
+# 对应生产环境两种不同的配置路径，用于平滑升级（kill -USR2）。
+#
+# 触发方式：
+#   - 推送到 main 分支自动构建，生成 Release（tag = v{时间戳}）并附带产物
+#   - 也可在仓库「流水线」页面手动重跑
+#
+# 产物为 dist/ 下的：
+#   nginx-1.30.4-std/nginx   （标准 nginx 二进制，含 nginx-V.txt 编译参数）
+#   openresty-1.29.2.5/nginx （OpenResty nginx 二进制）
+# =============================================================================
+
+# ── 公共构建环境（YAML 锚点复用） ──────────────────────────────────────────
+# 直接使用项目根目录的 Dockerfile（FROM centos:7.6.1810 + 编译依赖），
+# 与生产服务器 CentOS 7.6 的 glibc 2.17 / gcc 4.8.5 工具链一致。
+.build-env: &build-env
+  docker:
+    build:
+      dockerfile: Dockerfile   # CentOS 7.6.1810 编译环境
+      by:                      # 缓存 key 文件：依赖变更时重建环境
+        - Dockerfile
+        - build-nginx.sh
+
+# ── 推送到 main：构建两套二进制 + 发布 Release ────────────────────────────
+main:
+  push:
+    - name: build-nginx-binaries
+      <<: *build-env
+      stages:
+        # 生成发布版本号（时间戳）
+        - name: set-version
+          script: |
+            VERSION="v$(date +%Y_%m%d_%H%M)"
+            echo "##[set-output VERSION=${VERSION}]"
+          exports:
+            VERSION: RELEASE_VERSION
+
+        # 构建标准 nginx（prefix=/etc/nginx，对应类型 A 服务器）
+        - name: build-standard-nginx
+          script: |
+            set -e
+            bash /usr/local/bin/build-nginx.sh \
+              --variant standard \
+              --prefix /etc/nginx \
+              --conf-path /etc/nginx/conf/nginx.conf \
+              --nginx-version 1.30.4 \
+              --output "$PWD/dist"
+
+        # 构建 OpenResty（prefix=/usr/local/openresty，对应类型 B 服务器）
+        - name: build-openresty
+          script: |
+            set -e
+            bash /usr/local/bin/build-nginx.sh \
+              --variant openresty \
+              --openresty-version 1.29.2.5 \
+              --output "$PWD/dist"
+
+        # 列出产物并冒烟检查版本
+        - name: list-and-check
+          script: |
+            set -e
+            ls -lhR dist/
+            for f in dist/*/nginx; do
+              echo "===== $f ====="
+              "$f" -V 2>&1 | head -3
+            done
+
+        # 生成 Release 描述
+        - name: gen-release-notes
+          script: |
+            cat > RELEASE_NOTES.md <<EOF
+            ## nginx 二进制 $RELEASE_VERSION
+
+            > 由 CNB 云原生构建自动发布（Docker 模拟 CentOS 7.6.1810 环境编译）
+
+            ### 产物
+
+            | 类型 | 配置路径 | 文件 |
+            |------|----------|------|
+            | 标准 nginx 1.30.4 | /etc/nginx/conf/nginx.conf | nginx-1.30.4-std/nginx |
+            | OpenResty 1.29.2.5 | /usr/local/openresty/nginx/conf/nginx.conf | openresty-1.29.2.5/nginx |
+
+            ### 使用
+
+            \`\`\`bash
+            # 标准 nginx 服务器：替换 /etc/nginx/sbin/nginx 前先备份并 -t 校验
+            cp /etc/nginx/sbin/nginx /etc/nginx/sbin/nginx.bak
+            cp nginx-1.30.4-std/nginx /etc/nginx/sbin/nginx.new
+            /etc/nginx/sbin/nginx.new -t
+
+            # OpenResty 服务器
+            cp /usr/local/openresty/nginx/sbin/nginx /usr/local/openresty/nginx/sbin/nginx.bak
+            cp openresty-1.29.2.5/nginx /usr/local/openresty/nginx/sbin/nginx.new
+            /usr/local/openresty/nginx/sbin/nginx.new -t
+            \`\`\`
+            EOF
+            cat RELEASE_NOTES.md
+
+        # 创建 Release（tag = v{时间戳}）
+        - name: create-release
+          type: git:release
+          options:
+            tag: $RELEASE_VERSION
+            title: $RELEASE_VERSION
+            descriptionFromFile: RELEASE_NOTES.md
+            latest: true
+          exports:
+            version: RELEASE_VERSION
+
+        # 上传产物为 Release 附件
+        - name: upload-attachments
+          image: cnbcool/attachments:latest
+          settings:
+            tag: $RELEASE_VERSION
+            attachments:
+              - "./dist/*"
+      endStages:
+        - name: summary
+          script: |
+            echo "Build $CNB_BUILD_ID finished"
+            echo "Release version: ${RELEASE_VERSION:-<none>}"
+            ls -lhR dist/ || true

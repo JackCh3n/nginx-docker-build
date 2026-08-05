@@ -19,13 +19,28 @@
 nginx-docker-build/
 ├── Dockerfile          # 基于 centos:7.6.1810，修复 EOL yum 源，安装编译依赖
 ├── build-nginx.sh      # 容器内参数化构建脚本（核心）
-├── build.sh            # 宿主机一键构建入口
+├── build.sh            # 宿主机一键构建入口（本地有 Docker 时）
+├── .cnb.yml            # CNB (cnb.cool) 云原生构建流水线（推荐）
+├── .github/workflows/build.yml   # GitHub Actions 构建流水线
 └── dist/               # 构建产物输出目录
 ```
 
 ## 快速开始
 
-### 1. 构建镜像
+### 方式一：云端 CI 构建（推荐，无需本地 Docker）
+
+本地/内网网络拉取 Docker Hub 镜像受限时，直接用云端 CI 构建，构建节点网络可正常拉取 `centos:7.6.1810`。
+
+**CNB (cnb.cool) 平台**：将本仓库推送到 cnb.cool 后，推送到 `main` 分支自动触发 `.cnb.yml` 流水线，
+构建两套二进制并生成 Release（可在 Release 页面下载 `dist/*`）。
+
+**GitHub Actions**：推送到 GitHub 仓库后自动触发；也可在 Actions 页面手动运行，
+**输入不同的 prefix / conf-path 参数**即可构建任意配置路径的二进制（对应平滑升级路径一致的要求）。
+
+> 注意：必须在本仓库 Dockerfile（CentOS 7.6 容器）内编译，产物 glibc 2.17 兼容；
+> 直接在 ubuntu runner 上编译的产物无法在 CentOS 7.6 运行。
+
+### 方式二：本地 Docker 构建
 
 ```bash
 docker build -t nginx-builder:centos7.6 .
@@ -134,3 +149,9 @@ echo 'events {} http { server { listen 8080; } }' > /etc/nginx/conf/nginx.conf
 # 冒烟 3：OpenResty 同理
 ./dist/openresty-1.29.2.5/nginx -t -c /usr/local/openresty/nginx/conf/nginx.conf
 ```
+
+## 已知环境注意事项
+
+- 测试服务器 docker daemon 中配置的阿里云镜像加速器已停服（2024 年 ACR 个人版调整），
+  直连 `registry-1.docker.io` 会超时；`docker.1ms.run` / `docker.m.daocloud.io` 可作临时加速。
+- 这也正是推荐改用云端 CI（CNB / GitHub Actions）构建的原因。

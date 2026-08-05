@@ -1,0 +1,88 @@
+# =============================================================================
+# nginx-docker-build · GitHub Actions 构建流水线
+#
+# 在 Docker 模拟的 CentOS 7.6.1810 (x86_64) 环境中编译两套 nginx 二进制。
+# 与 .cnb.yml（cnb.cool）行为一致，两个平台任选其一。
+#
+# 触发方式：
+#   - 推送到 main 分支：自动构建标准 nginx + OpenResty 两套二进制
+#   - 手动触发（Actions 页面 -> Run workflow）：可自定义 prefix / conf-path，
+#     用于构建任意配置路径的二进制（平滑升级要求路径与线上一致）
+#
+# 产物：Actions 页面 -> 本次运行 -> Artifacts -> nginx-binaries 下载
+#   dist/nginx-1.30.4-std/nginx   标准 nginx（prefix=/etc/nginx）
+#   dist/openresty-1.29.2.5/nginx OpenResty
+# =============================================================================
+name: build-nginx
+
+on:
+  workflow_dispatch:
+    inputs:
+      prefix:
+        description: "标准 nginx 安装前缀（--prefix）"
+        required: false
+        default: "/etc/nginx"
+      conf-path:
+        description: "标准 nginx 配置文件路径（--conf-path）"
+        required: false
+        default: "/etc/nginx/conf/nginx.conf"
+      nginx-version:
+        description: "nginx 版本号"
+        required: false
+        default: "1.30.4"
+      openresty-version:
+        description: "OpenResty 版本号"
+        required: false
+        default: "1.29.2.5"
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      PREFIX: ${{ github.event.inputs.prefix || '/etc/nginx' }}
+      CONF_PATH: ${{ github.event.inputs.conf-path || '/etc/nginx/conf/nginx.conf' }}
+      NGINX_VERSION: ${{ github.event.inputs.nginx-version || '1.30.4' }}
+      OPENRESTY_VERSION: ${{ github.event.inputs.openresty-version || '1.29.2.5' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 构建编译镜像（centos:7.6.1810）
+        run: docker build -t nginx-builder:centos7.6 .
+
+      - name: 构建标准 nginx（prefix=${{ env.PREFIX }}）
+        run: |
+          mkdir -p dist
+          docker run --rm \
+            -v "$PWD/dist:/opt/dist" \
+            nginx-builder:centos7.6 \
+            --variant standard \
+            --prefix "$PREFIX" \
+            --conf-path "$CONF_PATH" \
+            --nginx-version "$NGINX_VERSION" \
+            --output /opt/dist
+
+      - name: 构建 OpenResty
+        run: |
+          docker run --rm \
+            -v "$PWD/dist:/opt/dist" \
+            nginx-builder:centos7.6 \
+            --variant openresty \
+            --openresty-version "$OPENRESTY_VERSION" \
+            --output /opt/dist
+
+      - name: 冒烟检查产物
+        run: |
+          ls -lhR dist/
+          for f in dist/*/nginx; do
+            echo "===== $f ====="
+            "$f" -V 2>&1 | head -3
+          done
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: nginx-binaries
+          path: dist/
+          retention-days: 30
