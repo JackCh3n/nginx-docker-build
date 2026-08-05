@@ -1,21 +1,19 @@
 # =============================================================================
 # nginx-docker-build · GitHub Actions 构建流水线
 #
-# 在 Docker 模拟的 CentOS 7.6.1810 (x86_64) 环境中编译两套 nginx 二进制。
-# 与 .cnb.yml（cnb.cool）行为一致，两个平台任选其一。
+# 版本语义（主线 vs 稳定版）：
+#   - 主线版本：push 到 main 分支自动构建默认版本两套，发布到固定 Release 标签
+#     `latest`（每次覆盖更新，latest 始终指向最新主线产物）
+#   - 稳定版本：打 git tag（vNginx-1.30.4 / vOpenResty-1.25.3.2）触发，
+#     从 tag 名解析出要构建的版本，只构建对应那一套，发布到同名 tag（固化）
+#   - 手动触发：workflow_dispatch 输入任意版本/路径参数，按版本标签发布
 #
-# Release 标签语义（版本号，非时间戳）：
-#   - 标准 nginx   ->  tag: vNginx-{nginx-version}      附件: nginx-*.tar.gz
-#   - OpenResty    ->  tag: vOpenResty-{openresty-version} 附件: openresty-*.tar.gz
-# 一次构建推送两个标签，各自只带各自的二进制。
-# 后续更新：升级 nginx 版本 -> 新 tag vNginx-x.y.z；升级 OpenResty -> 新 tag vOpenResty-x.y.z；
-# 若版本号不变重新构建（tag 已存在），则更新该 Release 的文件（先删旧附件再传新附件）。
+# 触发：
+#   push branches [main]        -> 主线构建
+#   push tags [vNginx-*, vOpenResty-*] -> 稳定版构建
+#   workflow_dispatch           -> 手动构建任意版本
 #
-# 触发方式：
-#   - 推送到 main 分支：自动构建默认版本两套二进制并发布 Release
-#   - 手动触发（Actions 页面 -> Run workflow）：可自定义 prefix / conf-path / 版本 / OpenSSL
-#
-# 同时保留 Actions Artifact（nginx-binaries，保留 30 天）作为补充
+# 产物：Release 附件（tar.gz）+ Actions Artifact（nginx-binaries，30天）
 # =============================================================================
 name: build-nginx
 
@@ -44,6 +42,7 @@ on:
         default: ""
   push:
     branches: [main]
+    tags: ["vNginx-*", "vOpenResty-*"]
 
 permissions:
   contents: write
@@ -57,39 +56,69 @@ jobs:
       NGINX_VERSION: ${{ github.event.inputs.nginx-version || '1.30.4' }}
       OPENRESTY_VERSION: ${{ github.event.inputs.openresty-version || '1.25.3.2' }}
       OPENSSL_VERSION: ${{ github.event.inputs.openssl-version || '' }}
-      # 版本语义标签
-      NGINX_TAG: vNginx-${{ github.event.inputs.nginx-version || '1.30.4' }}
-      OPENRESTY_TAG: vOpenResty-${{ github.event.inputs.openresty-version || '1.25.3.2' }}
-      # 描述用：说明 OpenSSL 来源
-      OPENSSL_DESC: ${{ github.event.inputs.openssl-version != '' && format('OpenSSL {0}(静态编入)', github.event.inputs.openssl-version) || 'OpenSSL 1.0.2k-fips(系统)' }}
     steps:
       - uses: actions/checkout@v4
+
+      # ── 判定构建场景：mainline(主线) / tag(稳定版) / dispatch(手动) ──
+      - name: 判定构建场景
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "SCENE=dispatch" >> "$GITHUB_ENV"
+            echo ">>> 场景: 手动构建（任意版本）"
+          elif [ "${{ github.ref_type }}" = "tag" ]; then
+            echo "SCENE=tag" >> "$GITHUB_ENV"
+            TAG_REF="${{ github.ref_name }}"
+            case "$TAG_REF" in
+              vNginx-*)
+                echo "BUILD_VARIANT=standard" >> "$GITHUB_ENV"
+                echo "BUILD_VERSION=${TAG_REF#vNginx-}" >> "$GITHUB_ENV"
+                echo "RELEASE_TAG=$TAG_REF" >> "$GITHUB_ENV"
+                ;;
+              vOpenResty-*)
+                echo "BUILD_VARIANT=openresty" >> "$GITHUB_ENV"
+                echo "BUILD_VERSION=${TAG_REF#vOpenResty-}" >> "$GITHUB_ENV"
+                echo "RELEASE_TAG=$TAG_REF" >> "$GITHUB_ENV"
+                ;;
+              *) echo "::error::未知 tag 格式: $TAG_REF（应为 vNginx-x.y.z 或 vOpenResty-x.y.z）"; exit 1 ;;
+            esac
+            echo ">>> 场景: 稳定版构建（tag=$TAG_REF）"
+          else
+            echo "SCENE=mainline" >> "$GITHUB_ENV"
+            echo ">>> 场景: 主线构建（main 分支）"
+          fi
 
       - name: 构建编译镜像（centos:7.6.1810）
         run: docker build -t nginx-builder:centos7.6 .
 
-      - name: 构建标准 nginx（prefix=${{ env.PREFIX }}）
+      # ── 构建标准 nginx（主线/手动总是构建；tag 场景仅当 vNginx-*） ──
+      - name: 构建标准 nginx
+        if: env.SCENE == 'mainline' || env.SCENE == 'dispatch' || env.BUILD_VARIANT == 'standard'
         run: |
+          V="${BUILD_VERSION:-$NGINX_VERSION}"
           mkdir -p dist
+          echo ">>> 构建标准 nginx ${V}（prefix=${PREFIX}）"
           docker run --rm \
             -v "$PWD/dist:/opt/dist" \
             nginx-builder:centos7.6 \
             --variant standard \
             --prefix "$PREFIX" \
             --conf-path "$CONF_PATH" \
-            --nginx-version "$NGINX_VERSION" \
+            --nginx-version "$V" \
             --output /opt/dist
 
+      # ── 构建 OpenResty（主线/手动总是构建；tag 场景仅当 vOpenResty-*） ──
       - name: 构建 OpenResty
+        if: env.SCENE == 'mainline' || env.SCENE == 'dispatch' || env.BUILD_VARIANT == 'openresty'
         run: |
+          V="${BUILD_VERSION:-$OPENRESTY_VERSION}"
           mkdir -p dist
+          echo ">>> 构建 OpenResty ${V}"
           if [ -n "$OPENSSL_VERSION" ]; then
-            echo ">>> 使用 OpenSSL $OPENSSL_VERSION 静态编入"
             docker run --rm \
               -v "$PWD/dist:/opt/dist" \
               nginx-builder:centos7.6 \
               --variant openresty \
-              --openresty-version "$OPENRESTY_VERSION" \
+              --openresty-version "$V" \
               --openssl-version "$OPENSSL_VERSION" \
               --output /opt/dist
           else
@@ -97,13 +126,13 @@ jobs:
               -v "$PWD/dist:/opt/dist" \
               nginx-builder:centos7.6 \
               --variant openresty \
-              --openresty-version "$OPENRESTY_VERSION" \
+              --openresty-version "$V" \
               --output /opt/dist
           fi
 
       - name: 冒烟检查产物
         run: |
-          ls -lhR dist/
+          ls -lhR dist/ || true
           for d in dist/*/; do
             echo "===== $d ====="
             if [ -d "$d/luajit" ]; then
@@ -117,10 +146,9 @@ jobs:
         run: |
           set -e
           cd dist
-          NGINX_DIR="nginx-${NGINX_VERSION}-std"
-          OPENRESTY_DIR="openresty-${OPENRESTY_VERSION}"
-          tar czf "${NGINX_DIR}.tar.gz" "${NGINX_DIR}"
-          tar czf "${OPENRESTY_DIR}.tar.gz" "${OPENRESTY_DIR}"
+          for d in */; do
+            tar czf "${d%/}.tar.gz" "${d%/}"
+          done
           ls -lh *.tar.gz
 
       - name: 上传产物（Artifact 补充）
@@ -130,61 +158,76 @@ jobs:
           path: dist/
           retention-days: 30
 
-      # 发布/更新 nginx Release：tag = vNginx-{version}
-      # 若 tag 已存在（同版本重跑）：先删旧附件，再传新附件（即更新文件）
-      - name: 发布 nginx Release（${{ env.NGINX_TAG }}）
+      # ── 发布 Release ──
+      # 主线 -> latest（覆盖更新）；tag -> 同名稳定版（更新）；手动 -> 版本标签
+      - name: 发布 Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -e
-          FILE="dist/nginx-${NGINX_VERSION}-std.tar.gz"
-          echo ">>> 发布/更新 $NGINX_TAG"
-          if gh release view "$NGINX_TAG" --json id -q .id >/dev/null 2>&1; then
-            echo ">>> Release 已存在，删除旧附件后更新"
-            gh release view "$NGINX_TAG" --json assets -q '.assets[]?.name' | while read -r f; do
-              [ -z "$f" ] && continue
-              aid=$(gh release view "$NGINX_TAG" --json assets -q ".assets[] | select(.name==\"$f\") | .id")
-              gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${aid}" >/dev/null 2>&1 || true
-            done
-            gh release upload "$NGINX_TAG" "$FILE" --clobber
-            gh release edit "$NGINX_TAG" --title "nginx ${NGINX_VERSION}（prefix=${PREFIX}）" \
-              --notes "标准 nginx ${NGINX_VERSION}，构建于 Docker 模拟 CentOS 7.6.1810 环境（glibc 2.17 / gcc 4.8.5 / ${OPENSSL_DESC}）。配置路径: ${CONF_PATH}" \
-              --draft=false --latest=false
-          else
-            gh release create "$NGINX_TAG" "$FILE" \
-              --title "nginx ${NGINX_VERSION}（prefix=${PREFIX}）" \
-              --notes "标准 nginx ${NGINX_VERSION}，构建于 Docker 模拟 CentOS 7.6.1810 环境（glibc 2.17 / gcc 4.8.5 / ${OPENSSL_DESC}）。配置路径: ${CONF_PATH}" \
-              --target "$GITHUB_SHA"
-          fi
+          cd dist
+          OPENSSL_NOTE="OpenSSL 1.0.2k-fips(系统)"
+          [ -n "$OPENSSL_VERSION" ] && OPENSSL_NOTE="OpenSSL ${OPENSSL_VERSION}(静态编入)"
 
-      # 发布/更新 OpenResty Release：tag = vOpenResty-{version}
-      - name: 发布 OpenResty Release（${{ env.OPENRESTY_TAG }}）
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -e
-          FILE="dist/openresty-${OPENRESTY_VERSION}.tar.gz"
-          echo ">>> 发布/更新 $OPENRESTY_TAG"
-          if gh release view "$OPENRESTY_TAG" --json id -q .id >/dev/null 2>&1; then
-            echo ">>> Release 已存在，删除旧附件后更新"
-            gh release view "$OPENRESTY_TAG" --json assets -q '.assets[]?.name' | while read -r f; do
-              [ -z "$f" ] && continue
-              aid=$(gh release view "$OPENRESTY_TAG" --json assets -q ".assets[] | select(.name==\"$f\") | .id")
-              gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${aid}" >/dev/null 2>&1 || true
-            done
-            gh release upload "$OPENRESTY_TAG" "$FILE" --clobber
-            gh release edit "$OPENRESTY_TAG" --title "OpenResty ${OPENRESTY_VERSION}" \
-              --notes "OpenResty ${OPENRESTY_VERSION}（nginx core 1.25.3），构建于 Docker 模拟 CentOS 7.6.1810 环境（glibc 2.17 / gcc 4.8.5 / ${OPENSSL_DESC}）。含 luajit/lualib/site 完整运行时。配置路径: /usr/local/openresty/nginx/conf/nginx.conf" \
-              --draft=false --latest=false
+          publish() {
+            local tag="$1" files="$2" title="$3" notes="$4" latest_flag="$5"
+            echo ">>> 发布/更新 Release: $tag"
+            if gh release view "$tag" --json id -q .id >/dev/null 2>&1; then
+              # 存在 -> 删旧附件、传新附件（更新文件）
+              gh release view "$tag" --json assets -q '.assets[]?.name' | while read -r f; do
+                [ -z "$f" ] && continue
+                aid=$(gh release view "$tag" --json assets -q ".assets[] | select(.name==\"$f\") | .id")
+                gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${aid}" >/dev/null 2>&1 || true
+              done
+              for f in $files; do gh release upload "$tag" "$f" --clobber; done
+              gh release edit "$tag" --title "$title" --notes "$notes" --draft=false $latest_flag
+            else
+              gh release create "$tag" $files --title "$title" --notes "$notes" \
+                --target "$GITHUB_SHA" $latest_flag
+            fi
+          }
+
+          if [ "$SCENE" = "mainline" ]; then
+            NGINX_FILE="nginx-${NGINX_VERSION}-std.tar.gz"
+            OR_FILE="openresty-${OPENRESTY_VERSION}.tar.gz"
+            publish "latest" "$NGINX_FILE $OR_FILE" \
+              "主线版本（main 分支自动构建）" \
+              "## 主线版本（latest）\n\n由 main 分支 push 自动构建，滚动更新。\n\n| 类型 | 版本 | 文件 |\n|---|---|---|\n| 标准 nginx | ${NGINX_VERSION} | ${NGINX_FILE} |\n| OpenResty | ${OPENRESTY_VERSION} | ${OR_FILE} |\n\n构建环境: Docker 模拟 CentOS 7.6.1810（glibc 2.17 / gcc 4.8.5 / ${OPENSSL_NOTE}）\n配置路径: ${CONF_PATH} / /usr/local/openresty/nginx/conf/nginx.conf" \
+              "--latest"
+          elif [ "$SCENE" = "tag" ]; then
+            if [ "$BUILD_VARIANT" = "standard" ]; then
+              FILE="nginx-${BUILD_VERSION}-std.tar.gz"
+              publish "$RELEASE_TAG" "$FILE" \
+                "稳定版 nginx ${BUILD_VERSION}（prefix=${PREFIX}）" \
+                "## 稳定版 nginx ${BUILD_VERSION}\n\n由 git tag ${RELEASE_TAG} 触发，固化版本。\n\n- 附件: ${FILE}\n- 配置路径: ${CONF_PATH}\n- 构建环境: Docker 模拟 CentOS 7.6.1810（glibc 2.17 / gcc 4.8.5 / ${OPENSSL_NOTE}）" \
+                "--latest=false"
+            else
+              FILE="openresty-${BUILD_VERSION}.tar.gz"
+              publish "$RELEASE_TAG" "$FILE" \
+                "稳定版 OpenResty ${BUILD_VERSION}" \
+                "## 稳定版 OpenResty ${BUILD_VERSION}\n\n由 git tag ${RELEASE_TAG} 触发，固化版本。\n\n- 附件: ${FILE}\n- 配置路径: /usr/local/openresty/nginx/conf/nginx.conf\n- 含 luajit/lualib/site 完整运行时\n- 构建环境: Docker 模拟 CentOS 7.6.1810（glibc 2.17 / gcc 4.8.5 / ${OPENSSL_NOTE}）" \
+                "--latest=false"
+            fi
           else
-            gh release create "$OPENRESTY_TAG" "$FILE" \
-              --title "OpenResty ${OPENRESTY_VERSION}" \
-              --notes "OpenResty ${OPENRESTY_VERSION}（nginx core 1.25.3），构建于 Docker 模拟 CentOS 7.6.1810 环境（glibc 2.17 / gcc 4.8.5 / ${OPENSSL_DESC}）。含 luajit/lualib/site 完整运行时。配置路径: /usr/local/openresty/nginx/conf/nginx.conf" \
-              --target "$GITHUB_SHA"
+            # dispatch：按输入版本发布版本标签（各自独立）
+            NGINX_FILE="nginx-${NGINX_VERSION}-std.tar.gz"
+            OR_FILE="openresty-${OPENRESTY_VERSION}.tar.gz"
+            if [ -f "$NGINX_FILE" ]; then
+              publish "vNginx-${NGINX_VERSION}" "$NGINX_FILE" \
+                "稳定版 nginx ${NGINX_VERSION}（prefix=${PREFIX}）" \
+                "## 稳定版 nginx ${NGINX_VERSION}\n\n手动构建发布。\n\n- 配置路径: ${CONF_PATH}\n- 构建环境: Docker 模拟 CentOS 7.6.1810（glibc 2.17 / gcc 4.8.5 / ${OPENSSL_NOTE}）" \
+                "--latest=false"
+            fi
+            if [ -f "$OR_FILE" ]; then
+              publish "vOpenResty-${OPENRESTY_VERSION}" "$OR_FILE" \
+                "稳定版 OpenResty ${OPENRESTY_VERSION}" \
+                "## 稳定版 OpenResty ${OPENRESTY_VERSION}\n\n手动构建发布。\n\n- 配置路径: /usr/local/openresty/nginx/conf/nginx.conf\n- 含 luajit/lualib/site 完整运行时\n- 构建环境: Docker 模拟 CentOS 7.6.1810（glibc 2.17 / gcc 4.8.5 / ${OPENSSL_NOTE}）" \
+                "--latest=false"
+            fi
           fi
 
       - name: 汇总
         run: |
-          echo "nginx Release 标签: $NGINX_TAG"
-          echo "OpenResty Release 标签: $OPENRESTY_TAG"
-          ls -lh dist/*.tar.gz
+          echo "场景: $SCENE"
+          echo "构建产物:"
+          ls -lh dist/*.tar.gz 2>/dev/null || echo "（无 tar.gz）"
