@@ -60,7 +60,8 @@
       ls -lh *.tar.gz
   - name: gen-notes
     script: |
-      cat > /tmp/RELEASE_NOTES.md <<EOF
+      # 注意：生成到工作区相对路径 RELEASE_NOTES.md，git:release 插件在工作区读取
+      cat > RELEASE_NOTES.md <<EOF
       ## Mainline (latest)
 
       Auto-built on every push. Rolling update.
@@ -78,7 +79,7 @@
     options:
       tag: latest
       title: Mainline (latest)
-      descriptionFromFile: /tmp/RELEASE_NOTES.md
+      descriptionFromFile: RELEASE_NOTES.md
       latest: true
     exports:
       version: latest
@@ -154,8 +155,9 @@
       ls -lh *.tar.gz
   - name: gen-notes
     script: |
+      # 生成到工作区相对路径 RELEASE_NOTES.md，git:release 插件在工作区读取
       if [ "${BUILD_VARIANT}" = "standard" ]; then
-        cat > /tmp/RELEASE_NOTES.md <<EOF
+        cat > RELEASE_NOTES.md <<EOF
         ## Stable nginx ${BUILD_VERSION}
 
         Triggered by git tag ${TAG_NAME}. Fixed version.
@@ -165,7 +167,7 @@
         - Build env: Docker CentOS 7.6.1810 (glibc 2.17 / gcc 4.8.5 / OpenSSL 1.0.2k-fips)
         EOF
       else
-        cat > /tmp/RELEASE_NOTES.md <<EOF
+        cat > RELEASE_NOTES.md <<EOF
         ## Stable OpenResty ${BUILD_VERSION}
 
         Triggered by git tag ${TAG_NAME}. Fixed version.
@@ -181,7 +183,7 @@
     options:
       tag: $TAG_NAME
       title: Stable $TAG_NAME
-      descriptionFromFile: /tmp/RELEASE_NOTES.md
+      descriptionFromFile: RELEASE_NOTES.md
       latest: false
     exports:
       version: $TAG_NAME
