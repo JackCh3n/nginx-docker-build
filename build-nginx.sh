@@ -127,6 +127,9 @@ build_openresty() {
   tar xzf "${src}.tar.gz"
   cd "${src}"
   echo ">>> [openresty] configure prefix=/usr/local/openresty"
+  # 新版 OpenResty 内置 lua-cjson 等模块使用 C99 语法（for 循环内声明变量），
+  # CentOS 7 的 gcc 4.8.5 默认 C90 会编译失败，这里显式启用 gnu99
+  export CFLAGS="-std=gnu99"
   ./configure -j"${JOBS}" \
     --prefix=/usr/local/openresty \
     --with-pcre \
