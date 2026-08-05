@@ -160,17 +160,19 @@ jobs:
 
       # ── 发布 Release ──
       # 主线 -> latest（覆盖更新）；tag -> 同名稳定版（更新）；手动 -> 版本标签
+      # 注意：title 使用英文；notes 使用 --notes-file（文件方式换行才能生效，
+      #       --notes 传参时 \n 是字面量不会转成换行）
       - name: 发布 Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -e
           cd dist
-          OPENSSL_NOTE="OpenSSL 1.0.2k-fips(系统)"
-          [ -n "$OPENSSL_VERSION" ] && OPENSSL_NOTE="OpenSSL ${OPENSSL_VERSION}(静态编入)"
+          OPENSSL_NOTE="OpenSSL 1.0.2k-fips (system)"
+          [ -n "$OPENSSL_VERSION" ] && OPENSSL_NOTE="OpenSSL ${OPENSSL_VERSION} (statically linked)"
 
           publish() {
-            local tag="$1" files="$2" title="$3" notes="$4" latest_flag="$5"
+            local tag="$1" files="$2" title="$3" notes_file="$4" latest_flag="$5"
             echo ">>> 发布/更新 Release: $tag"
             if gh release view "$tag" --json id -q .id >/dev/null 2>&1; then
               # 存在 -> 删旧附件、传新附件（更新文件）
@@ -180,9 +182,9 @@ jobs:
                 gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${aid}" >/dev/null 2>&1 || true
               done
               for f in $files; do gh release upload "$tag" "$f" --clobber; done
-              gh release edit "$tag" --title "$title" --notes "$notes" --draft=false $latest_flag
+              gh release edit "$tag" --title "$title" --notes-file "$notes_file" --draft=false $latest_flag
             else
-              gh release create "$tag" $files --title "$title" --notes "$notes" \
+              gh release create "$tag" $files --title "$title" --notes-file "$notes_file" \
                 --target "$GITHUB_SHA" $latest_flag
             fi
           }
@@ -190,39 +192,78 @@ jobs:
           if [ "$SCENE" = "mainline" ]; then
             NGINX_FILE="nginx-${NGINX_VERSION}-std.tar.gz"
             OR_FILE="openresty-${OPENRESTY_VERSION}.tar.gz"
+            cat > /tmp/notes_mainline.md <<EOF
+          ## Mainline (latest)
+
+          Auto-built on every push to main branch. Rolling update.
+
+          | Type | Version | File |
+          |------|---------|------|
+          | Standard nginx | ${NGINX_VERSION} | ${NGINX_FILE} |
+          | OpenResty | ${OPENRESTY_VERSION} | ${OR_FILE} |
+
+          Build env: Docker CentOS 7.6.1810 (glibc 2.17 / gcc 4.8.5 / ${OPENSSL_NOTE})
+          Config paths: ${CONF_PATH} / /usr/local/openresty/nginx/conf/nginx.conf
+          EOF
             publish "latest" "$NGINX_FILE $OR_FILE" \
-              "主线版本（main 分支自动构建）" \
-              "## 主线版本（latest）\n\n由 main 分支 push 自动构建，滚动更新。\n\n| 类型 | 版本 | 文件 |\n|---|---|---|\n| 标准 nginx | ${NGINX_VERSION} | ${NGINX_FILE} |\n| OpenResty | ${OPENRESTY_VERSION} | ${OR_FILE} |\n\n构建环境: Docker 模拟 CentOS 7.6.1810（glibc 2.17 / gcc 4.8.5 / ${OPENSSL_NOTE}）\n配置路径: ${CONF_PATH} / /usr/local/openresty/nginx/conf/nginx.conf" \
-              "--latest"
+              "Mainline (latest)" /tmp/notes_mainline.md "--latest"
           elif [ "$SCENE" = "tag" ]; then
             if [ "$BUILD_VARIANT" = "standard" ]; then
               FILE="nginx-${BUILD_VERSION}-std.tar.gz"
+              cat > /tmp/notes_std.md <<EOF
+          ## Stable nginx ${BUILD_VERSION}
+
+          Triggered by git tag ${RELEASE_TAG}. Fixed version.
+
+          - Asset: ${FILE}
+          - Config path: ${CONF_PATH}
+          - Build env: Docker CentOS 7.6.1810 (glibc 2.17 / gcc 4.8.5 / ${OPENSSL_NOTE})
+          EOF
               publish "$RELEASE_TAG" "$FILE" \
-                "稳定版 nginx ${BUILD_VERSION}（prefix=${PREFIX}）" \
-                "## 稳定版 nginx ${BUILD_VERSION}\n\n由 git tag ${RELEASE_TAG} 触发，固化版本。\n\n- 附件: ${FILE}\n- 配置路径: ${CONF_PATH}\n- 构建环境: Docker 模拟 CentOS 7.6.1810（glibc 2.17 / gcc 4.8.5 / ${OPENSSL_NOTE}）" \
-                "--latest=false"
+                "Stable nginx ${BUILD_VERSION}" /tmp/notes_std.md "--latest=false"
             else
               FILE="openresty-${BUILD_VERSION}.tar.gz"
+              cat > /tmp/notes_std.md <<EOF
+          ## Stable OpenResty ${BUILD_VERSION}
+
+          Triggered by git tag ${RELEASE_TAG}. Fixed version.
+
+          - Asset: ${FILE}
+          - Config path: /usr/local/openresty/nginx/conf/nginx.conf
+          - Includes luajit / lualib / site runtime
+          - Build env: Docker CentOS 7.6.1810 (glibc 2.17 / gcc 4.8.5 / ${OPENSSL_NOTE})
+          EOF
               publish "$RELEASE_TAG" "$FILE" \
-                "稳定版 OpenResty ${BUILD_VERSION}" \
-                "## 稳定版 OpenResty ${BUILD_VERSION}\n\n由 git tag ${RELEASE_TAG} 触发，固化版本。\n\n- 附件: ${FILE}\n- 配置路径: /usr/local/openresty/nginx/conf/nginx.conf\n- 含 luajit/lualib/site 完整运行时\n- 构建环境: Docker 模拟 CentOS 7.6.1810（glibc 2.17 / gcc 4.8.5 / ${OPENSSL_NOTE}）" \
-                "--latest=false"
+                "Stable OpenResty ${BUILD_VERSION}" /tmp/notes_std.md "--latest=false"
             fi
           else
             # dispatch：按输入版本发布版本标签（各自独立）
             NGINX_FILE="nginx-${NGINX_VERSION}-std.tar.gz"
             OR_FILE="openresty-${OPENRESTY_VERSION}.tar.gz"
             if [ -f "$NGINX_FILE" ]; then
+              cat > /tmp/notes_std.md <<EOF
+          ## Stable nginx ${NGINX_VERSION}
+
+          Built manually via workflow_dispatch.
+
+          - Config path: ${CONF_PATH}
+          - Build env: Docker CentOS 7.6.1810 (glibc 2.17 / gcc 4.8.5 / ${OPENSSL_NOTE})
+          EOF
               publish "vNginx-${NGINX_VERSION}" "$NGINX_FILE" \
-                "稳定版 nginx ${NGINX_VERSION}（prefix=${PREFIX}）" \
-                "## 稳定版 nginx ${NGINX_VERSION}\n\n手动构建发布。\n\n- 配置路径: ${CONF_PATH}\n- 构建环境: Docker 模拟 CentOS 7.6.1810（glibc 2.17 / gcc 4.8.5 / ${OPENSSL_NOTE}）" \
-                "--latest=false"
+                "Stable nginx ${NGINX_VERSION}" /tmp/notes_std.md "--latest=false"
             fi
             if [ -f "$OR_FILE" ]; then
+              cat > /tmp/notes_std.md <<EOF
+          ## Stable OpenResty ${OPENRESTY_VERSION}
+
+          Built manually via workflow_dispatch.
+
+          - Config path: /usr/local/openresty/nginx/conf/nginx.conf
+          - Includes luajit / lualib / site runtime
+          - Build env: Docker CentOS 7.6.1810 (glibc 2.17 / gcc 4.8.5 / ${OPENSSL_NOTE})
+          EOF
               publish "vOpenResty-${OPENRESTY_VERSION}" "$OR_FILE" \
-                "稳定版 OpenResty ${OPENRESTY_VERSION}" \
-                "## 稳定版 OpenResty ${OPENRESTY_VERSION}\n\n手动构建发布。\n\n- 配置路径: /usr/local/openresty/nginx/conf/nginx.conf\n- 含 luajit/lualib/site 完整运行时\n- 构建环境: Docker 模拟 CentOS 7.6.1810（glibc 2.17 / gcc 4.8.5 / ${OPENSSL_NOTE}）" \
-                "--latest=false"
+                "Stable OpenResty ${OPENRESTY_VERSION}" /tmp/notes_std.md "--latest=false"
             fi
           fi
 

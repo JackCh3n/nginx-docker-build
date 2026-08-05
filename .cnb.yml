@@ -96,17 +96,17 @@
         - name: gen-notes
           script: |
             cat > /tmp/RELEASE_NOTES.md <<EOF
-            ## 主线版本（latest）
+            ## Mainline (latest)
 
-            由 main / master 分支 push 自动构建，滚动更新。
+            Auto-built on every push to main / master branch. Rolling update.
 
-            | 类型 | 版本 | 文件 |
-            |------|------|------|
-            | 标准 nginx | 1.30.4 | nginx-1.30.4-std.tar.gz |
+            | Type | Version | File |
+            |------|---------|------|
+            | Standard nginx | 1.30.4 | nginx-1.30.4-std.tar.gz |
             | OpenResty | 1.25.3.2 | openresty-1.25.3.2.tar.gz |
 
-            构建环境: Docker 模拟 CentOS 7.6.1810（glibc 2.17 / gcc 4.8.5 / OpenSSL 1.0.2k-fips）
-            配置路径: /etc/nginx/conf/nginx.conf / /usr/local/openresty/nginx/conf/nginx.conf
+            Build env: Docker CentOS 7.6.1810 (glibc 2.17 / gcc 4.8.5 / OpenSSL 1.0.2k-fips)
+            Config paths: /etc/nginx/conf/nginx.conf / /usr/local/openresty/nginx/conf/nginx.conf
             EOF
 
         # 创建/更新 latest Release
@@ -204,24 +204,24 @@ tag_push:
         script: |
           if [ "${BUILD_VARIANT}" = "standard" ]; then
             cat > /tmp/RELEASE_NOTES.md <<EOF
-            ## 稳定版 nginx ${BUILD_VERSION}
+            ## Stable nginx ${BUILD_VERSION}
 
-            由 git tag ${TAG_NAME} 触发，固化版本。
+            Triggered by git tag ${TAG_NAME}. Fixed version.
 
-            - 附件: nginx-${BUILD_VERSION}-std.tar.gz
-            - 配置路径: /etc/nginx/conf/nginx.conf
-            - 构建环境: Docker 模拟 CentOS 7.6.1810（glibc 2.17 / gcc 4.8.5 / OpenSSL 1.0.2k-fips）
+            - Asset: nginx-${BUILD_VERSION}-std.tar.gz
+            - Config path: /etc/nginx/conf/nginx.conf
+            - Build env: Docker CentOS 7.6.1810 (glibc 2.17 / gcc 4.8.5 / OpenSSL 1.0.2k-fips)
             EOF
           else
             cat > /tmp/RELEASE_NOTES.md <<EOF
-            ## 稳定版 OpenResty ${BUILD_VERSION}
+            ## Stable OpenResty ${BUILD_VERSION}
 
-            由 git tag ${TAG_NAME} 触发，固化版本。
+            Triggered by git tag ${TAG_NAME}. Fixed version.
 
-            - 附件: openresty-${BUILD_VERSION}.tar.gz
-            - 配置路径: /usr/local/openresty/nginx/conf/nginx.conf
-            - 含 luajit / lualib / site 完整运行时
-            - 构建环境: Docker 模拟 CentOS 7.6.1810（glibc 2.17 / gcc 4.8.5 / OpenSSL 1.0.2k-fips）
+            - Asset: openresty-${BUILD_VERSION}.tar.gz
+            - Config path: /usr/local/openresty/nginx/conf/nginx.conf
+            - Includes luajit / lualib / site runtime
+            - Build env: Docker CentOS 7.6.1810 (glibc 2.17 / gcc 4.8.5 / OpenSSL 1.0.2k-fips)
             EOF
           fi
 
