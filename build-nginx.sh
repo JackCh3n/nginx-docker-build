@@ -10,14 +10,14 @@
 #     --nginx-version 1.30.4
 #
 #   docker run --rm -v /opt/nginx-dist:/opt/dist nginx-builder:7.6 \
-#     --variant openresty --openresty-version 1.29.2.5
+#     --variant openresty --openresty-version 1.25.3.2
 #
 # 参数（均可换成同名环境变量：NGINX_PREFIX / NGINX_CONF_PATH / ...）：
 #   --variant            standard | openresty   (默认 standard)
 #   --prefix             nginx --prefix          (标准 nginx，默认 /etc/nginx)
 #   --conf-path          配置文件路径            (标准 nginx，默认 $prefix/conf/nginx.conf)
 #   --nginx-version      nginx 版本号            (默认 1.30.4)
-#   --openresty-version  OpenResty 版本号        (默认 1.29.2.5)
+#   --openresty-version  OpenResty 版本号        (默认 1.25.3.2)
 #   --output             产物输出目录            (默认 /opt/dist)
 #   --jobs               编译并行数              (默认 nproc)
 # =============================================================
@@ -28,7 +28,10 @@ VARIANT="${NGINX_VARIANT:-standard}"
 PREFIX="${NGINX_PREFIX:-/etc/nginx}"
 CONF_PATH="${NGINX_CONF_PATH:-}"
 NGINX_VERSION="${NGINX_VERSION:-1.30.4}"
-OPENRESTY_VERSION="${OPENRESTY_VERSION:-1.29.2.5}"
+# 注意：OpenResty 1.27+/1.29+ 的 lua 模块引用了 OpenSSL 1.1+ 的新函数
+# （SSL_SESSION_is_resumable 等），而 CentOS 7 系统自带 OpenSSL 1.0.2k 没有这些函数，
+# 会链接失败。因此 CentOS 7 环境请使用官方最后一批兼容版本 1.25.3.2。
+OPENRESTY_VERSION="${OPENRESTY_VERSION:-1.25.3.2}"
 OUTPUT="${OUTPUT_DIR:-/opt/dist}"
 JOBS="${NGINX_JOBS:-$(nproc)}"
 

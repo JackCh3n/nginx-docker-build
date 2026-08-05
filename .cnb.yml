@@ -12,7 +12,7 @@
 #
 # 产物为 dist/ 下的：
 #   nginx-1.30.4-std/nginx   （标准 nginx 二进制，含 nginx-V.txt 编译参数）
-#   openresty-1.29.2.5/nginx （OpenResty nginx 二进制）
+#   openresty-1.25.3.2/nginx （OpenResty nginx 二进制）
 # =============================================================================
 
 # ── 公共构建环境（YAML 锚点复用） ──────────────────────────────────────────
@@ -59,7 +59,7 @@ $:
             set -e
             bash /usr/local/bin/build-nginx.sh \
               --variant openresty \
-              --openresty-version 1.29.2.5 \
+              --openresty-version 1.25.3.2 \
               --output "$PWD/dist"
 
         # 列出产物并冒烟检查版本
@@ -85,7 +85,7 @@ $:
             | 类型 | 配置路径 | 文件 |
             |------|----------|------|
             | 标准 nginx 1.30.4 | /etc/nginx/conf/nginx.conf | nginx-1.30.4-std/nginx |
-            | OpenResty 1.29.2.5 | /usr/local/openresty/nginx/conf/nginx.conf | openresty-1.29.2.5/nginx |
+            | OpenResty 1.25.3.2 | /usr/local/openresty/nginx/conf/nginx.conf | openresty-1.25.3.2/nginx |
 
             ### 使用
 
@@ -97,7 +97,7 @@ $:
 
             # OpenResty 服务器
             cp /usr/local/openresty/nginx/sbin/nginx /usr/local/openresty/nginx/sbin/nginx.bak
-            cp openresty-1.29.2.5/nginx /usr/local/openresty/nginx/sbin/nginx.new
+            cp openresty-1.25.3.2/nginx /usr/local/openresty/nginx/sbin/nginx.new
             /usr/local/openresty/nginx/sbin/nginx.new -t
             \`\`\`
             EOF
