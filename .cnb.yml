@@ -208,8 +208,9 @@ master:
       <<: *build-env
       stages: *mainline-stages
 
-# ── 稳定版：git tag 推送（顶级事件） ────────────────────────────────────────
-tag_push:
-  - name: build-stable
-    <<: *build-env
-    stages: *stable-stages
+# ── 稳定版：git tag 推送（按官方手册 tag_push 嵌套在 $ 兜底分支下） ────────
+$:
+  tag_push:
+    - name: build-stable
+      <<: *build-env
+      stages: *stable-stages
