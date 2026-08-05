@@ -86,20 +86,22 @@ docker run --rm -v "$PWD/dist:/opt/dist" \
 | `--output` | `OUTPUT_DIR` | `/opt/dist` | 产物输出目录 |
 | `--jobs` | `NGINX_JOBS` | `nproc` | 编译并行数 |
 
-## Release 标签语义
+## 版本语义：主线 vs 稳定版
 
-一次构建同时发布两个 Release，**标签 = 版本号**（非时间戳），各自只带各自的二进制：
+采用标准 Git 语义：
 
-| Release 标签 | 内容 | 附件 |
-|---|---|---|
-| `vNginx-{nginx-version}`（如 vNginx-1.30.4） | 标准 nginx | nginx-{ver}-std.tar.gz |
-| `vOpenResty-{openresty-version}`（如 vOpenResty-1.25.3.2） | OpenResty | openresty-{ver}.tar.gz |
+| 触发方式 | 场景 | 构建内容 | Release |
+|---|---|---|---|
+| push 到 main / master | **主线版本** | 默认版本两套（nginx 1.30.4 + OpenResty 1.25.3.2） | `latest`（每次覆盖更新，始终最新主线产物） |
+| 打 git tag `vNginx-x.y.z` | **稳定版 nginx** | 仅该版本 nginx | tag 同名 Release（固化） |
+| 打 git tag `vOpenResty-x.y.z` | **稳定版 OpenResty** | 仅该版本 OpenResty | tag 同名 Release（固化） |
+| GitHub 手动触发 | 任意版本 | 按输入版本构建 | `vNginx-{v}` / `vOpenResty-{v}` |
 
-**更新规则**：
-- 升级 nginx 版本 → 推送新 tag `vNginx-x.y.z`（新 Release）
-- 升级 OpenResty 版本 → 推送新 tag `vOpenResty-x.y.z`（新 Release）
-- 版本号不变重新构建 → 更新该标签 Release 的文件（GitHub 自动删旧附件传新附件；CNB 需先删旧 Release 再重跑）
-- GitHub Actions 手动触发时输入不同版本号，即可按需生成任意版本标签
+**使用方式**：
+- 日常主线产物：直接看 Release `latest`（或 Actions Artifact）
+- 发布稳定版 nginx 1.30.4：`git tag vNginx-1.30.4 && git push --tags` → 自动构建并发布
+- 发布稳定版 OpenResty 1.25.3.2：`git tag vOpenResty-1.25.3.2 && git push --tags`
+- 稳定版 Release 附件在 GitHub 侧可重复更新（同 tag 重跑覆盖文件）；CNB 侧同 tag 已存在时跳过重建
 
 ## 构建产物
 
