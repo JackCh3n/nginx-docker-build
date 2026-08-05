@@ -135,21 +135,30 @@ mv /etc/nginx/sbin/nginx.bak.20260701 /etc/nginx/sbin/nginx
 - 默认编译模块：ssl、http2、stream、realip、stub_status、sub、addition、dav、flv、mp4、gzip_static、gunzip、slice、threads、file-aio
 - 若需其他自定义模块，在 `build-nginx.sh` 的 `COMMON_CONFIGURE` 中追加即可
 
-## 测试环境验证（冒烟）
+## 测试环境验证（冒烟）✅ 已全部通过
 
-测试服务器：`192.168.40.167`（CentOS 7.9 x86_64，Docker 26.1.4）
+测试服务器：`192.168.40.167`（CentOS 7.9 x86_64）实际验证结果：
+
+```
+[1] 标准 nginx -V  →  nginx/1.30.4, gcc 4.8.5 (Red Hat 4.8.5-44), OpenSSL 1.0.2k-fips
+[2] OpenResty -V   →  openresty/1.25.3.2, gcc 4.8.5 (Red Hat 4.8.5-44), OpenSSL 1.0.2k-fips
+[3] 标准 nginx -t  →  the configuration file /etc/nginx/conf/nginx.conf ... successful
+[4] OpenResty -t   →  the configuration file /usr/local/openresty/nginx/conf/nginx.conf ... successful
+[5] HTTP 响应      →  标准nginx: nginx-std-ok | OpenResty: nginx-openresty-ok
+```
+
+**验证方法（对应两种生产路径）：**
 
 ```bash
-# 冒烟 1：验证版本与编译参数
-./dist/nginx-1.30.4-std/nginx -V
+# 类型 A：标准 nginx（prefix=/etc/nginx）
+/opt/nginx-1.30.4-std/nginx -V
+/opt/nginx-1.30.4-std/nginx -t          # 自动读取 /etc/nginx/conf/nginx.conf
 
-# 冒烟 2：按生产路径建最小配置并校验
-mkdir -p /etc/nginx/conf
-echo 'events {} http { server { listen 8080; } }' > /etc/nginx/conf/nginx.conf
-./dist/nginx-1.30.4-std/nginx -t -c /etc/nginx/conf/nginx.conf
-
-# 冒烟 3：OpenResty 同理
-./dist/openresty-1.25.3.2/nginx -t -c /usr/local/openresty/nginx/conf/nginx.conf
+# 类型 B：OpenResty（prefix=/usr/local/openresty）
+# 部署：把 openresty-1.25.3.2/ 内目录复制到 /usr/local/openresty/，
+#       二进制放入 nginx/sbin/nginx（包内自带 luajit/lualib/site 完整运行时）
+/usr/local/openresty/nginx/sbin/nginx -V
+/usr/local/openresty/nginx/sbin/nginx -t  # 自动读取 /usr/local/openresty/nginx/conf/nginx.conf
 ```
 
 ## 已知环境注意事项
@@ -159,6 +168,9 @@ echo 'events {} http { server { listen 8080; } }' > /etc/nginx/conf/nginx.conf
   CentOS 7 环境请使用 **OpenResty 1.25.3.2**（官方最后一批兼容 OpenSSL 1.0.2 的稳定版，nginx core 1.25.3）。
 - 新版 OpenResty 内置 lua-cjson 使用 C99 语法，CentOS 7 的 gcc 4.8.5 默认 C90 会报错，
   build-nginx.sh 已通过 sed 给生成的子模块 Makefile 追加 `-std=gnu99` 自动修复。
+- OpenResty 的 nginx 二进制动态链接 `libluajit-5.1.so.2`，且 ngx_lua v0.10.16+ 强制要求
+  lua-resty-core，因此打包时附带 `luajit/` `lualib/` `site/` 完整运行时目录；
+  生产平滑升级时这些目录已存在于 `/usr/local/openresty/`，只需替换 `sbin/nginx`。
 - 测试服务器 docker daemon 中配置的阿里云镜像加速器已停服（2024 年 ACR 个人版调整），
   直连 `registry-1.docker.io` 会超时；`docker.1ms.run` / `docker.m.daocloud.io` 可作临时加速。
 - 这也正是推荐改用云端 CI（CNB / GitHub Actions）构建的原因。
