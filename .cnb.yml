@@ -20,39 +20,9 @@
         - Dockerfile
         - build-nginx.sh
 
-# 幂等创建 Release（curl CNB API；已存在则跳过，附件由 upload 阶段追加/更新）
-.ensure-release: &ensure-release
-  script: |
-    set -e
-    TAG="${TAG_NAME:-latest}"
-    echo ">>> CNB_TOKEN 可用: $([ -n "${CNB_TOKEN:-}" ] && echo yes || echo no)"
-    echo ">>> CNB_REPO_SLUG: ${CNB_REPO_SLUG:-<empty>}"
-    echo ">>> 检查/创建 Release: ${TAG}"
-    EXIST=$(curl -s -m 30 \
-      -H "Authorization: Bearer ${CNB_TOKEN}" \
-      -H "Accept: application/vnd.cnb.api+json" \
-      "https://api.cnb.cool/${CNB_REPO_SLUG}/-/releases" \
-      | grep -c "\"tag_name\": \"${TAG}\"" || true)
-    if [ "${EXIST}" != "0" ]; then
-      echo ">>> Release ${TAG} 已存在，跳过创建（附件由 upload 阶段更新）"
-    else
-      BODY=$(sed ':a;N;$!ba;s/"/\\"/g;s/\n/\\n/g' /tmp/RELEASE_NOTES.md)
-      HTTP=$(curl -s -o /tmp/rel.json -w "%{http_code}" -m 30 \
-        -X POST \
-        -H "Authorization: Bearer ${CNB_TOKEN}" \
-        -H "Content-Type: application/json" \
-        "https://api.cnb.cool/${CNB_REPO_SLUG}/-/releases" \
-        -d "{\"tag_name\":\"${TAG}\",\"name\":\"${TAG}\",\"body\":\"${BODY}\",\"draft\":false,\"prerelease\":false}")
-      echo ">>> 创建 Release 结果: HTTP ${HTTP}"
-      echo ">>> 响应: $(cat /tmp/rel.json 2>/dev/null || echo '<empty>')"
-      # 非 2xx 立即失败，暴露具体原因（403=token权限不足，400=请求体问题）
-      if [ "$HTTP" != "200" ] && [ "$HTTP" != "201" ]; then
-        echo "!!! Release 创建失败（HTTP ${HTTP}），请检查 CNB_TOKEN 权限或配置仓库变量"
-        exit 1
-      fi
-    fi
-
 # ── 主线 stages（main/master 共用） ─────────────────────────────────────────
+# 注：Release 创建用官方 git:release 插件（平台侧执行，token 由平台管理，
+#     容器内 curl 调 API 会因 token scope 或 Content-Type 问题失败 403/406）
 .mainline-stages: &mainline-stages
   - name: build-standard-nginx
     script: |
@@ -103,8 +73,15 @@
       Build env: Docker CentOS 7.6.1810 (glibc 2.17 / gcc 4.8.5 / OpenSSL 1.0.2k-fips)
       Config paths: /etc/nginx/conf/nginx.conf / /usr/local/openresty/nginx/conf/nginx.conf
       EOF
-  - name: ensure-release
-    <<: *ensure-release
+  - name: create-release
+    type: git:release
+    options:
+      tag: latest
+      title: Mainline (latest)
+      descriptionFromFile: /tmp/RELEASE_NOTES.md
+      latest: true
+    exports:
+      version: latest
   - name: upload-attachments
     image: cnbcool/attachments:latest
     settings:
@@ -199,8 +176,15 @@
         - Build env: Docker CentOS 7.6.1810 (glibc 2.17 / gcc 4.8.5 / OpenSSL 1.0.2k-fips)
         EOF
       fi
-  - name: ensure-release
-    <<: *ensure-release
+  - name: create-release
+    type: git:release
+    options:
+      tag: $TAG_NAME
+      title: Stable $TAG_NAME
+      descriptionFromFile: /tmp/RELEASE_NOTES.md
+      latest: false
+    exports:
+      version: $TAG_NAME
   - name: upload-attachments
     image: cnbcool/attachments:latest
     settings:
