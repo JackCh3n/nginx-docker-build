@@ -174,7 +174,7 @@
         -H "Authorization: Bearer ${CNB_TOKEN}" \
         -H "Accept: application/vnd.cnb.api+json" \
         "https://api.cnb.cool/${CNB_REPO_SLUG}/-/releases" \
-        | grep -c "\"tag_name\": \"${TAG_NAME}\"" || true)
+        | grep -c "\"tag_name\":\"${TAG_NAME}\"" || true)
       if [ "${EXIST}" != "0" ]; then
         echo ">>> Release ${TAG_NAME} 已存在，跳过创建（附件由 upload 阶段更新）"
       else
