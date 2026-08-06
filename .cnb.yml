@@ -165,14 +165,34 @@
           "${BUILD_VERSION}" "${TAG_NAME}" "${BUILD_VERSION}" > RELEASE_NOTES.md
       fi
   - name: create-release
-    type: git:release
-    options:
-      tag: $TAG_NAME
-      title: Stable $TAG_NAME
-      descriptionFromFile: RELEASE_NOTES.md
-      latest: false
-    exports:
-      version: $TAG_NAME
+    script: |
+      set -e
+      echo ">>> 幂等创建 Release: ${TAG_NAME}"
+      # 先查：GET releases 列表看 tag 是否已存在
+      EXIST=$(curl -s -m 30 \
+        -H "Authorization: Bearer ${CNB_TOKEN}" \
+        "https://api.cnb.cool/${CNB_REPO_SLUG}/-/releases" \
+        | grep -c "\"tag_name\": \"${TAG_NAME}\"" || true)
+      if [ "${EXIST}" != "0" ]; then
+        echo ">>> Release ${TAG_NAME} 已存在，跳过创建（附件由 upload 阶段更新）"
+      else
+        # 后建：POST 创建（只带 Content-Type，不加 Accept，避免 406）
+        # 用 jq 转义 body（容器镜像已装 perl，用 python3 不在容器；用 sed 转义引号/换行）
+        BODY=$(sed ':a;N;$!ba;s/"/\\"/g;s/\n/\\n/g' RELEASE_NOTES.md)
+        HTTP=$(curl -s -o /tmp/rel.json -w "%{http_code}" -m 30 \
+          -X POST \
+          -H "Authorization: Bearer ${CNB_TOKEN}" \
+          -H "Content-Type: application/json" \
+          "https://api.cnb.cool/${CNB_REPO_SLUG}/-/releases" \
+          -d "{\"tag_name\":\"${TAG_NAME}\",\"name\":\"Stable ${TAG_NAME}\",\"body\":\"${BODY}\",\"draft\":false,\"prerelease\":false}")
+        echo ">>> 创建 Release 结果: HTTP ${HTTP}"
+        cat /tmp/rel.json 2>/dev/null | head -c 300 || true
+        echo
+        if [ "$HTTP" != "200" ] && [ "$HTTP" != "201" ]; then
+          echo "!!! Release 创建失败（HTTP ${HTTP}）"
+          exit 1
+        fi
+      fi
   - name: upload-attachments
     image: cnbcool/attachments:latest
     settings:
