@@ -231,6 +231,15 @@ step "3/6 解析包内容"
 TMP_DIR="$(mktemp -d /tmp/nginx-install.XXXXXX)"
 PLANS=""   # 每行: 类型|版本|架构|包文件|prefix|sbin_path|pid_path|状态
 
+# -p 是全局覆盖：多个包共用同一 prefix 会互相干扰，给出提示
+if [ -n "$FORCE_PREFIX" ]; then
+  pkg_cnt="$(printf '%s\n' "$SELECTED" | grep -c . || true)"
+  if [ "${pkg_cnt:-0}" -gt 1 ]; then
+    warn "-p/--prefix 会应用到全部 ${pkg_cnt} 个包（可能造成路径冲突）；"
+    warn "  如需分别指定，请配合 -f/--file 逐个包执行"
+  fi
+fi
+
 while IFS='|' read -r t v a f; do
   [ -n "$t" ] || continue
   info "解析 $(basename "$f")"
