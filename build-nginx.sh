@@ -160,7 +160,9 @@ build_standard() {
       --sbin-path="${PREFIX}/sbin/nginx" \
       --with-stream --with-stream_ssl_module ) >/dev/null 2>&1 || true
   cp /opt/src/nginx-${ver}/objs/ngx_auto_config.h "${outdir}/ngx_auto_config.h" 2>/dev/null || true
-  "${outdir}/nginx" -V 2>&1 > "${outdir}/nginx-V.txt" || true
+  # 注意重定向顺序：nginx -V 输出到 stderr，必须写 "> file 2>&1"（先重定向 stdout 再合并 stderr），
+  # 写成 "2>&1 > file" 会导致 stderr 仍输出到终端、文件为空
+  "${outdir}/nginx" -V > "${outdir}/nginx-V.txt" 2>&1 || true
   echo ">>> [standard] 完成: ${outdir}/nginx"
 }
 
@@ -215,7 +217,12 @@ build_openresty() {
     fi
   done
   echo ">>> [openresty] 已附带运行时目录: $(ls "${outdir}")"
-  "${outdir}/nginx" -V 2>&1 > "${outdir}/nginx-V.txt" || true
+  # 注意重定向顺序（"2>&1 > file" 会写空文件）；OpenResty 的 nginx -V 需要先加载 libluajit
+  if [ -d "${outdir}/luajit" ]; then
+    LD_LIBRARY_PATH="${outdir}/luajit/lib" "${outdir}/nginx" -V > "${outdir}/nginx-V.txt" 2>&1 || true
+  else
+    "${outdir}/nginx" -V > "${outdir}/nginx-V.txt" 2>&1 || true
+  fi
   echo ">>> [openresty] 完成: ${outdir}/nginx"
 }
 
