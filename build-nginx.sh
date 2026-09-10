@@ -12,6 +12,11 @@
 #   docker run --rm -v /opt/nginx-dist:/opt/dist nginx-builder:7.6 \
 #     --variant openresty --openresty-version 1.31.1.1 --openssl-version 3.5.7
 #
+# 多架构：脚本与架构无关，在哪个架构的容器内运行就产出该架构的二进制。
+#   - amd64 容器（centos:7.6.1810）    -> x86_64 产物
+#   - arm64 容器（centos:7.9.2009）    -> aarch64 产物
+#   产物目录内会写入 ARCH.txt（内容为 uname -m），便于核对架构。
+#
 # 参数（均可换成同名环境变量：NGINX_PREFIX / NGINX_CONF_PATH / ...）：
 #   --variant            standard | openresty   (默认 standard)
 #   --prefix             nginx --prefix          (标准 nginx，默认 /etc/nginx)
@@ -63,8 +68,16 @@ done
 # 标准 nginx 未显式指定 conf-path 时，按 prefix 推导
 [ -z "$CONF_PATH" ] && CONF_PATH="${PREFIX}/conf/nginx.conf"
 
+ARCH="$(uname -m)"
+case "$ARCH" in
+  x86_64)  ARCH_LABEL="x86_64 (amd64)" ;;
+  aarch64) ARCH_LABEL="aarch64 (arm64)" ;;
+  *)       ARCH_LABEL="$ARCH" ;;
+esac
+
 echo "=============================================="
 echo " 构建配置"
+echo "  构建架构      : ${ARCH_LABEL}"
 echo "  variant      : $VARIANT"
 echo "  prefix       : $PREFIX"
 echo "  conf-path    : $CONF_PATH"
@@ -136,6 +149,8 @@ build_standard() {
   local outdir="${OUTPUT}/nginx-${ver}-std"
   mkdir -p "${outdir}"
   cp "${PREFIX}/sbin/nginx" "${outdir}/nginx"
+  # 记录构建架构（x86_64 / aarch64），便于部署前核对产物与目标服务器架构一致
+  echo "${ARCH}" > "${outdir}/ARCH.txt"
   # 记录编译参数，便于核对与平滑升级
   ( cd /opt/src/nginx-${ver} && ./configure "${COMMON_CONFIGURE[@]}" $OPENSSL_CONFIGURE \
       --prefix="${PREFIX}" --conf-path="${CONF_PATH}" \
@@ -188,6 +203,8 @@ build_openresty() {
   mkdir -p "${outdir}"
   cp /usr/local/openresty/nginx/sbin/nginx "${outdir}/nginx"
   cp /usr/local/openresty/nginx/sbin/nginx "${outdir}/openresty"
+  # 记录构建架构（x86_64 / aarch64），便于部署前核对产物与目标服务器架构一致
+  echo "${ARCH}" > "${outdir}/ARCH.txt"
   # 拷贝运行时依赖目录：OpenResty 的 nginx 二进制动态链接 libluajit-5.1.so.2，
   # 且 ngx_lua v0.10.16+ 强制要求 lua-resty-core（resty.core）存在。
   # 打包 luajit + lualib + site 构成完整运行环境，解压到 /usr/local/openresty 即完整可用；

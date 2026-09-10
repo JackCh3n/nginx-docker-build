@@ -1,29 +1,105 @@
 # =============================================================================
 # nginx-docker-build · CNB (cnb.cool) 云原生构建流水线
 #
-# 版本语义（主线 vs 稳定版，与 GitHub Actions 一致）：
+# 版本语义（主线 vs 稳定版）：
 #   - 主线版本：main / master 分支 push 自动构建默认两套
 #     （nginx 1.30.4 + OpenResty 1.25.3.2），发布到固定 Release 标签 `latest`
 #   - 稳定版本：打 git tag（vNginx-1.30.4 / vOpenResty-1.25.3.2）触发 tag_push，
 #     从 tag 名解析出要构建的版本，只构建对应那一套，发布到同名 tag（固化）
 #
-# 结构说明：CNB 的 tag_push 是顶级事件（与 main:/master: 平级，参考官方示例）；
+# 多架构（amd64 + arm64）：
+#   - amd64：基础镜像 centos:7.6.1810（与生产 x86_64 一致），默认 amd64 构建节点
+#   - arm64：基础镜像 centos:7.9.2009（官方 CentOS 7 的 arm64 变体，
+#            7.6.1810 无 arm64 镜像；同为 glibc 2.17，ABI 兼容），
+#            使用官方 arm64 构建节点 cnb:arch:arm64:v8
+#   - 两种架构的流水线并发执行，产物文件名以 -arm64 后缀区分，发布到同一 Release
+#
+# 结构说明：CNB 的 tag_push 是"触发分支"下的触发事件（嵌套在 $ 兜底分支下）；
 #           构建容器由本仓库 Dockerfile 构建（已含 curl）。
 # =============================================================================
 
-# ── 公共构建环境（YAML 锚点复用） ──────────────────────────────────────────
+# ── amd64 构建环境 ─────────────────────────────────────────────────────────
+# 基础镜像 centos:7.6.1810（Dockerfile 默认值），默认 amd64 构建节点
 .build-env: &build-env
   docker:
     build:
-      dockerfile: Dockerfile   # CentOS 7.6.1810 编译环境
+      dockerfile: Dockerfile
       by:                      # 缓存 key 文件：依赖变更时重建环境
         - Dockerfile
         - build-nginx.sh
+  env:
+    ARCH_NAME: amd64
+    ARCH_SUFFIX: ""            # 产物文件名后缀（amd64 无后缀，保持向后兼容）
 
-# ── 主线 stages（main/master 共用） ─────────────────────────────────────────
-# 注：Release 创建用官方 git:release 插件（平台侧执行，token 由平台管理，
-#     容器内 curl 调 API 会因 token scope 或 Content-Type 问题失败 403/406）
+# ── arm64 构建环境 ─────────────────────────────────────────────────────────
+# 基础镜像 centos:7.9.2009（官方 CentOS 7 arm64 变体），官方 arm64 构建节点
+.build-env-arm64: &build-env-arm64
+  runner:
+    tags: cnb:arch:arm64:v8
+    cpus: 8
+  docker:
+    build:
+      dockerfile: Dockerfile
+      buildArgs:
+        BASE_IMAGE: centos:7.9.2009
+      by:
+        - Dockerfile
+        - build-nginx.sh
+  env:
+    ARCH_NAME: arm64
+    ARCH_SUFFIX: "-arm64"
+
+# ── 通用：幂等创建 Release（两种架构并发安全） ──────────────────────────────
+# 要点：
+#   1) CNB API 的 GET/POST 都必须带 Accept: application/vnd.cnb.api+json 头，
+#      只带 Content-Type 会返回 406
+#   2) grep 模式不能带空格（API 返回 "tag_name":"x"）
+#   3) 409 表示并发下另一架构的流水线已创建该 Release，视为成功
+.create-release-step: &create-release-step
+  name: create-release
+  script: |
+    set -e
+    TAG="${TAG_NAME:-latest}"
+    if [ "${TAG}" = "latest" ]; then
+      TITLE="Mainline (latest)"
+    else
+      TITLE="Stable ${TAG}"
+    fi
+    echo ">>> 幂等创建 Release: ${TAG}（${TITLE}）"
+    EXIST=$(curl -s -m 30 \
+      -H "Authorization: Bearer ${CNB_TOKEN}" \
+      -H "Accept: application/vnd.cnb.api+json" \
+      "https://api.cnb.cool/${CNB_REPO_SLUG}/-/releases" \
+      | grep -c "\"tag_name\":\"${TAG}\"" || true)
+    if [ "${EXIST}" != "0" ]; then
+      echo ">>> Release ${TAG} 已存在，跳过创建（附件由 upload 阶段更新）"
+    else
+      BODY=$(sed ':a;N;$!ba;s/"/\\"/g;s/\n/\\n/g' RELEASE_NOTES.md)
+      HTTP=$(curl -s -o /tmp/rel.json -w "%{http_code}" -m 30 \
+        -X POST \
+        -H "Authorization: Bearer ${CNB_TOKEN}" \
+        -H "Content-Type: application/json" \
+        -H "Accept: application/vnd.cnb.api+json" \
+        "https://api.cnb.cool/${CNB_REPO_SLUG}/-/releases" \
+        -d "{\"tag_name\":\"${TAG}\",\"name\":\"${TITLE}\",\"body\":\"${BODY}\",\"draft\":false,\"prerelease\":false}")
+      echo ">>> 创建 Release 结果: HTTP ${HTTP}"
+      cat /tmp/rel.json 2>/dev/null | head -c 300 || true
+      echo
+      # 200/201 创建成功；409 并发下已被另一架构创建（视为成功）
+      if [ "$HTTP" != "200" ] && [ "$HTTP" != "201" ] && [ "$HTTP" != "409" ]; then
+        echo "!!! Release 创建失败（HTTP ${HTTP}）"
+        exit 1
+      fi
+      [ "$HTTP" = "409" ] && echo ">>> 409：另一架构流水线已创建该 Release，继续上传附件"
+    fi
+
+# ── 主线 stages（main/master 共用，双架构复用） ─────────────────────────────
 .mainline-stages: &mainline-stages
+  - name: show-arch
+    script: |
+      echo ">>> 构建架构: $(uname -m) | ARCH_NAME=${ARCH_NAME} | ARCH_SUFFIX='${ARCH_SUFFIX:-}'"
+      cat /etc/centos-release 2>/dev/null || cat /etc/os-release | head -2
+
   - name: build-standard-nginx
     script: |
       set -e
@@ -33,6 +109,7 @@
         --conf-path /etc/nginx/conf/nginx.conf \
         --nginx-version 1.30.4 \
         --output "$PWD/dist"
+
   - name: build-openresty
     script: |
       set -e
@@ -40,64 +117,63 @@
         --variant openresty \
         --openresty-version 1.25.3.2 \
         --output "$PWD/dist"
+
   - name: list-and-check
     script: |
       set -e
       ls -lhR dist/
       for d in dist/*/; do
         echo "===== $d ====="
+        cat "$d/ARCH.txt" 2>/dev/null || true
         if [ -d "$d/luajit" ]; then
           LD_LIBRARY_PATH="$d/luajit/lib" "$d/nginx" -V 2>&1 | head -3
         else
           "$d/nginx" -V 2>&1 | head -3
         fi
       done
+
   - name: package
     script: |
       set -e
       cd dist
-      for d in */; do tar czf "${d%/}.tar.gz" "${d%/}"; done
+      for d in */; do tar czf "${d%/}${ARCH_SUFFIX}.tar.gz" "${d%/}"; done
       ls -lh *.tar.gz
+
   - name: gen-notes
     script: |
-      # 注意：生成到工作区相对路径 RELEASE_NOTES.md，git:release 插件在工作区读取
-      cat > RELEASE_NOTES.md <<EOF
-      ## Mainline (latest)
+      # 生成到工作区相对路径（Release 创建阶段读取）
+      # 用 printf 而非 heredoc：YAML 块缩进会让 heredoc 的 EOF 不在行首，导致 bash 语法错误
+      printf '%s\n' \
+        '## Mainline (latest)' \
+        '' \
+        'Auto-built on every push. Rolling update. Multi-arch: amd64 + arm64.' \
+        '' \
+        '| Type | Version | amd64 asset | arm64 asset |' \
+        '|------|---------|-------------|------------|' \
+        '| Standard nginx | 1.30.4 | nginx-1.30.4-std.tar.gz | nginx-1.30.4-std-arm64.tar.gz |' \
+        '| OpenResty | 1.25.3.2 | openresty-1.25.3.2.tar.gz | openresty-1.25.3.2-arm64.tar.gz |' \
+        '' \
+        'Build env: CentOS 7.6.1810 (amd64) / CentOS 7.9.2009 (arm64), glibc 2.17 / gcc 4.8.5 / OpenSSL 1.0.2k-fips' \
+        'Config paths: /etc/nginx/conf/nginx.conf / /usr/local/openresty/nginx/conf/nginx.conf' \
+        > RELEASE_NOTES.md
 
-      Auto-built on every push. Rolling update.
+  - <<: *create-release-step
 
-      | Type | Version | File |
-      |------|---------|------|
-      | Standard nginx | 1.30.4 | nginx-1.30.4-std.tar.gz |
-      | OpenResty | 1.25.3.2 | openresty-1.25.3.2.tar.gz |
-
-      Build env: Docker CentOS 7.6.1810 (glibc 2.17 / gcc 4.8.5 / OpenSSL 1.0.2k-fips)
-      Config paths: /etc/nginx/conf/nginx.conf / /usr/local/openresty/nginx/conf/nginx.conf
-      EOF
-  - name: create-release
-    type: git:release
-    options:
-      tag: latest
-      title: Mainline (latest)
-      descriptionFromFile: RELEASE_NOTES.md
-      latest: true
-    exports:
-      version: latest
   - name: upload-attachments
     image: cnbcool/attachments:latest
     settings:
       tag: latest
       attachments:
-        - "./dist/nginx-1.30.4-std.tar.gz"
-        - "./dist/openresty-1.25.3.2.tar.gz"
+        # glob 匹配本架构 dist 下的包（文件名已含架构后缀，amd64 无后缀）
+        - "./dist/*.tar.gz"
 
-# ── 稳定版 stages（tag_push 共用） ──────────────────────────────────────────
+# ── 稳定版 stages（tag_push 共用，双架构复用） ──────────────────────────────
 .stable-stages: &stable-stages
   - name: resolve-tag
     script: |
       set -e
       TAG="${CNB_BRANCH:-${CI_COMMIT_TAG:-}}"
-      echo ">>> 触发 tag: ${TAG}"
+      echo ">>> 触发 tag: ${TAG} | 构建架构: $(uname -m)"
       case "$TAG" in
         vNginx-*)
           echo "##[set-output TAG=${TAG}]"
@@ -118,10 +194,11 @@
       TAG: TAG_NAME
       VARIANT: BUILD_VARIANT
       VERSION: BUILD_VERSION
+
   - name: build-stable-binary
     script: |
       set -e
-      echo ">>> 构建变体: ${BUILD_VARIANT}, 版本: ${BUILD_VERSION}"
+      echo ">>> 构建变体: ${BUILD_VARIANT}, 版本: ${BUILD_VERSION}, 架构: $(uname -m)"
       if [ "${BUILD_VARIANT}" = "standard" ]; then
         bash /usr/local/bin/build-nginx.sh \
           --variant standard \
@@ -135,89 +212,91 @@
           --openresty-version "${BUILD_VERSION}" \
           --output "$PWD/dist"
       fi
+
   - name: list-and-check
     script: |
       set -e
       ls -lhR dist/
       for d in dist/*/; do
         echo "===== $d ====="
+        cat "$d/ARCH.txt" 2>/dev/null || true
         if [ -d "$d/luajit" ]; then
           LD_LIBRARY_PATH="$d/luajit/lib" "$d/nginx" -V 2>&1 | head -3
         else
           "$d/nginx" -V 2>&1 | head -3
         fi
       done
+
   - name: package
     script: |
       set -e
       cd dist
-      for d in */; do tar czf "${d%/}.tar.gz" "${d%/}"; done
+      for d in */; do tar czf "${d%/}${ARCH_SUFFIX}.tar.gz" "${d%/}"; done
       ls -lh *.tar.gz
+
   - name: gen-notes
     script: |
-      # 生成到工作区相对路径 RELEASE_NOTES.md（git:release 插件在工作区读取）
-      # 注意：不用 heredoc（YAML 缩进会导致 EOF 结束符不在行首，bash 报 syntax error），改用 printf
+      # 生成到工作区相对路径；用 printf 避免 heredoc 在 YAML 缩进下的 EOF 问题
       if [ "${BUILD_VARIANT}" = "standard" ]; then
-        printf '## Stable nginx %s\n\nTriggered by git tag %s. Fixed version.\n\n- Asset: nginx-%s-std.tar.gz\n- Config path: /etc/nginx/conf/nginx.conf\n- Build env: Docker CentOS 7.6.1810 (glibc 2.17 / gcc 4.8.5 / OpenSSL 1.0.2k-fips)\n' \
-          "${BUILD_VERSION}" "${TAG_NAME}" "${BUILD_VERSION}" > RELEASE_NOTES.md
+        printf '%s\n' \
+          "## Stable nginx ${BUILD_VERSION}" \
+          '' \
+          "Triggered by git tag ${TAG_NAME}. Fixed version. Multi-arch: amd64 + arm64." \
+          '' \
+          '- amd64 asset: nginx-'"${BUILD_VERSION}"'-std.tar.gz' \
+          '- arm64 asset: nginx-'"${BUILD_VERSION}"'-std-arm64.tar.gz' \
+          '- Config path: /etc/nginx/conf/nginx.conf' \
+          '- Build env: CentOS 7.6.1810 (amd64) / CentOS 7.9.2009 (arm64), glibc 2.17 / gcc 4.8.5 / OpenSSL 1.0.2k-fips' \
+          > RELEASE_NOTES.md
       else
-        printf '## Stable OpenResty %s\n\nTriggered by git tag %s. Fixed version.\n\n- Asset: openresty-%s.tar.gz\n- Config path: /usr/local/openresty/nginx/conf/nginx.conf\n- Includes luajit / lualib / site runtime\n- Build env: Docker CentOS 7.6.1810 (glibc 2.17 / gcc 4.8.5 / OpenSSL 1.0.2k-fips)\n' \
-          "${BUILD_VERSION}" "${TAG_NAME}" "${BUILD_VERSION}" > RELEASE_NOTES.md
+        printf '%s\n' \
+          "## Stable OpenResty ${BUILD_VERSION}" \
+          '' \
+          "Triggered by git tag ${TAG_NAME}. Fixed version. Multi-arch: amd64 + arm64." \
+          '' \
+          '- amd64 asset: openresty-'"${BUILD_VERSION}"'.tar.gz' \
+          '- arm64 asset: openresty-'"${BUILD_VERSION}"'-arm64.tar.gz' \
+          '- Config path: /usr/local/openresty/nginx/conf/nginx.conf' \
+          '- Includes luajit / lualib / site runtime' \
+          '- Build env: CentOS 7.6.1810 (amd64) / CentOS 7.9.2009 (arm64), glibc 2.17 / gcc 4.8.5 / OpenSSL 1.0.2k-fips' \
+          > RELEASE_NOTES.md
       fi
-  - name: create-release
-    script: |
-      set -e
-      echo ">>> 幂等创建 Release: ${TAG_NAME}"
-      # 重要：CNB API 的 GET/POST 都必须带 Accept: application/vnd.cnb.api+json 头，
-      # 只带 Content-Type 会返回 406（"either of 'application/json' or 'application/vnd.cnb.api+json' content type supported"）
-      EXIST=$(curl -s -m 30 \
-        -H "Authorization: Bearer ${CNB_TOKEN}" \
-        -H "Accept: application/vnd.cnb.api+json" \
-        "https://api.cnb.cool/${CNB_REPO_SLUG}/-/releases" \
-        | grep -c "\"tag_name\":\"${TAG_NAME}\"" || true)
-      if [ "${EXIST}" != "0" ]; then
-        echo ">>> Release ${TAG_NAME} 已存在，跳过创建（附件由 upload 阶段更新）"
-      else
-        BODY=$(sed ':a;N;$!ba;s/"/\\"/g;s/\n/\\n/g' RELEASE_NOTES.md)
-        HTTP=$(curl -s -o /tmp/rel.json -w "%{http_code}" -m 30 \
-          -X POST \
-          -H "Authorization: Bearer ${CNB_TOKEN}" \
-          -H "Content-Type: application/json" \
-          -H "Accept: application/vnd.cnb.api+json" \
-          "https://api.cnb.cool/${CNB_REPO_SLUG}/-/releases" \
-          -d "{\"tag_name\":\"${TAG_NAME}\",\"name\":\"Stable ${TAG_NAME}\",\"body\":\"${BODY}\",\"draft\":false,\"prerelease\":false}")
-        echo ">>> 创建 Release 结果: HTTP ${HTTP}"
-        cat /tmp/rel.json 2>/dev/null | head -c 300 || true
-        echo
-        if [ "$HTTP" != "200" ] && [ "$HTTP" != "201" ]; then
-          echo "!!! Release 创建失败（HTTP ${HTTP}）"
-          exit 1
-        fi
-      fi
+
+  - <<: *create-release-step
+
   - name: upload-attachments
     image: cnbcool/attachments:latest
     settings:
       tag: $TAG_NAME
       attachments:
-        # glob 匹配实际存在的包（stable 只构建一种 variant，dist 只有对应一个 tar.gz）
+        # glob 匹配实际存在的包（stable 只构建一种 variant，且文件名已含架构后缀）
         - "./dist/*.tar.gz"
 
-# ── 主线：main / master 分支 push ───────────────────────────────────────────
+# ── 主线：main / master 分支 push（amd64 + arm64 并发） ────────────────────
 main:
   push:
-    - name: build-mainline
+    - name: build-mainline-amd64
       <<: *build-env
+      stages: *mainline-stages
+    - name: build-mainline-arm64
+      <<: *build-env-arm64
       stages: *mainline-stages
 
 master:
   push:
-    - name: build-mainline
+    - name: build-mainline-amd64
       <<: *build-env
       stages: *mainline-stages
+    - name: build-mainline-arm64
+      <<: *build-env-arm64
+      stages: *mainline-stages
 
-# ── 稳定版：git tag 推送（按官方手册 tag_push 嵌套在 $ 兜底分支下） ────────
+# ── 稳定版：git tag 推送（amd64 + arm64 并发） ─────────────────────────────
 $:
   tag_push:
-    - name: build-stable
+    - name: build-stable-amd64
       <<: *build-env
+      stages: *stable-stages
+    - name: build-stable-arm64
+      <<: *build-env-arm64
       stages: *stable-stages

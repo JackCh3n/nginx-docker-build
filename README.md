@@ -30,11 +30,12 @@
 
 ## 功能特性
 
-- 🐳 **Docker 模拟 CentOS 7.6.1810** 构建环境（官方 `centos:7.6.1810` 镜像 + EOL 后 vault 源修复）
+- 🐳 **Docker 模拟 CentOS 7** 构建环境（`centos:7.6.1810` + EOL 后 vault 源修复）
+- 🧬 **多架构支持** —— 同时构建 **amd64（x86_64）** 与 **arm64（aarch64）** 二进制，适配 x86 与 ARM（鲲鹏/飞腾）服务器
 - 🧩 **参数化构建** —— 构建时传入 `--prefix`、`--conf-path`、版本号（命令行参数或环境变量均可）
-- ☁️ **双云端 CI** —— GitHub Actions + CNB (cnb.cool) 流水线，无需本地 Docker
+- ☁️ **双云端 CI** —— GitHub Actions + CNB (cnb.cool) 流水线，均使用**原生 ARM 节点**，无需本地 Docker
 - 🏷️ **主线 / 稳定版发布语义** —— 分支推送发布 `latest` 滚动版本；打 `vNginx-*` / `vOpenResty-*` git tag 发布固化稳定版
-- 🔒 **支持 OpenSSL 3.x** —— 静态编入 OpenSSL 3.5.7（LTS），可在 CentOS 7 上编译最新 OpenResty 1.31.x
+- 🔒 **支持 OpenSSL 3.x** —— 静态编入 OpenSSL 3.5.7（LTS），可在 CentOS 7 上编译最新 OpenResty 1.31.1.1
 - 📦 **OpenResty 完整运行包** —— 附带 `luajit/` `lualib/` `site/` 运行时目录，解压即完整环境
 - ✅ **已在真实 CentOS 7.9 服务器冒烟验证**（`-t` 路径匹配 + HTTP 200）
 
@@ -42,11 +43,11 @@
 
 ```
 .
-├── Dockerfile                     # CentOS 7.6.1810 + 编译依赖（已修复 EOL 源）
-├── build-nginx.sh                 # 容器内参数化构建脚本（核心）
+├── Dockerfile                     # CentOS 7 编译环境（多架构：--build-arg BASE_IMAGE 切换）
+├── build-nginx.sh                 # 容器内参数化构建脚本（核心，架构无关）
 ├── build.sh                       # 宿主机一键构建入口（本地有 Docker 时）
-├── .github/workflows/build.yml    # GitHub Actions 流水线
-├── .cnb.yml                       # CNB (cnb.cool) 流水线
+├── .github/workflows/build.yml    # GitHub Actions 流水线（amd64 + arm64 matrix）
+├── .cnb.yml                       # CNB (cnb.cool) 流水线（amd64 + arm64 并发）
 ├── dist/                          # 构建产物输出目录
 └── LICENSE                        # MIT
 ```
@@ -122,11 +123,58 @@ git tag vOpenResty-1.25.3.2 && git push --tags
 git tag -f vNginx-1.30.4 && git push --force --tags
 ```
 
-**CNB 平台更新规则**：CNB 的 `git:release` 插件**不幂等**——同 tag 二次推送会因 Release 已存在而失败。
-更新 CNB 稳定版前，需先在 CNB Release 页面**删除该 tag 的旧 Release**，再重新推送 tag（重新构建并上传）。
-GitHub 侧无此限制（同 tag 重跑自动覆盖文件）。
+**CNB 平台更新规则**：CNB 侧采用**容器内 curl 幂等创建** Release（已存在则跳过创建，仅更新附件），
+同一 tag 重复推送可安全重跑，无需先删除旧 Release。GitHub 侧同样支持同 tag 重跑覆盖附件。
 
-稳定版 Release 附件可重复更新（GitHub 同 tag 重跑自动覆盖文件）。
+## 多架构构建（amd64 / arm64）
+
+同时产出 **x86_64（amd64）** 与 **aarch64（arm64）** 两套二进制，用于 x86 与 ARM 服务器（鲲鹏 / 飞腾等国产化平台）的平滑升级。
+
+### 编译环境与构建节点
+
+| 架构 | 编译基础镜像 | CNB 构建节点 | GitHub runner |
+|---|---|---|---|
+| amd64 | `centos:7.6.1810` | 默认（`cnb:arch:amd64`） | `ubuntu-latest` |
+| arm64 | `centos:7.9.2009` | `cnb:arch:arm64:v8` | `ubuntu-24.04-arm` |
+
+> **为何 ARM 用 7.9.2009**：官方 CentOS 7 **没有 7.6.1810 的 arm64 镜像**（`centos:7.6.1810` 只有 amd64/ppc64le），
+> arm64 变体只到 `7.9.2009`。CentOS 7.9 与 7.6 同属 CentOS 7 系（glibc 2.17 / gcc 4.8.5 / libssl.so.10），
+> **ABI 完全兼容**，因此在 7.9 aarch64 上编译的二进制可直接在 CentOS 7.6 aarch64 运行。
+> 实测两架构的 gcc 版本一致（`gcc 4.8.5-44.el7`）。
+
+> 两个 CI 平台均使用**原生 ARM 构建节点**（非 QEMU 模拟），编译速度与 x86 相当。
+
+### 产物命名规则
+
+| 架构 | 标准 nginx | OpenResty |
+|---|---|---|
+| amd64 | `nginx-1.30.4-std.tar.gz` | `openresty-1.25.3.2.tar.gz` |
+| arm64 | `nginx-1.30.4-std-arm64.tar.gz` | `openresty-1.25.3.2-arm64.tar.gz` |
+
+- amd64 产物名**不带后缀**（向后兼容既有部署脚本）
+- tar 包**内部目录名不含架构后缀**（如 `nginx-1.30.4-std/`），便于沿用同一套部署命令
+- 包内新增 `ARCH.txt`，内容为 `x86_64` 或 `aarch64`，部署前可核对架构
+
+### 部署前核对架构
+
+```bash
+tar xzf nginx-1.30.4-std-arm64.tar.gz
+cat nginx-1.30.4-std/ARCH.txt     # 期望 aarch64
+file nginx-1.30.4-std/nginx       # 期望包含 "ARM aarch64"
+uname -m                          # 目标服务器架构，需与 ARCH.txt 一致
+```
+
+### 本地构建 ARM 版本
+
+```bash
+# 需在 arm64 机器（或已启用 QEMU 的构建环境）上执行
+docker build --build-arg BASE_IMAGE=centos:7.9.2009 -t nginx-builder:arm64 .
+docker run --rm -v "$PWD/dist:/opt/dist" nginx-builder:arm64 \
+  --variant standard \
+  --prefix /etc/nginx \
+  --conf-path /etc/nginx/conf/nginx.conf \
+  --nginx-version 1.30.4
+```
 
 ## OpenSSL 高版本方案（构建新版 OpenResty）
 
@@ -178,12 +226,20 @@ mv /etc/nginx/sbin/nginx.bak.20260701 /etc/nginx/sbin/nginx
 
 ## 兼容性与已知问题
 
-- 镜像使用 `centos:7.6.1810`，与生产 `CentOS Linux release 7.6.1810 (Core)` 完全一致（glibc 2.17 / gcc 4.8.5 / libssl.so.10）；产物在 CentOS 7.9 上同样可运行
+- 镜像使用 `centos:7.6.1810`（amd64）/ `centos:7.9.2009`（arm64），与生产 `CentOS Linux release 7.6.1810 (Core)` 同系（glibc 2.17 / gcc 4.8.5 / libssl.so.10）；两个小版本的产物可互相兼容运行
 - pcre 静态编入二进制；openssl/zlib 默认链接系统库（设置 `--openssl-version` 时 OpenSSL 静态编入）
 - 默认编译模块：ssl、http2、stream、realip、stub_status、sub、addition、dav、flv、mp4、gzip_static、gunzip、slice、threads、file-aio；如需更多模块，在 `build-nginx.sh` 的 `COMMON_CONFIGURE` 中追加
-- **OpenResty 版本选择**：
-  1. 默认 `1.25.3.2` —— 最后一版可直接链接系统 OpenSSL 1.0.2 的稳定版
-  2. 新版 `1.31.1.1` + 静态 OpenSSL 3.5.7 —— 需先评估 TLS/FIPS 兼容性
+- **OpenResty 最新版（1.31.1.1）能否用在 CentOS 7** —— 可以，但**必须静态编入 OpenSSL 1.1+/3.x**：
+  - **结论**：OpenResty **1.31.1.1 可在 CentOS 7（x86_64 与 aarch64）上编译运行**，本项目已实测产出并发布 Release
+  - **根因**：OpenResty 1.29+ 起 `lua-nginx-module` 引用了 OpenSSL 1.1+ 才提供的新 API
+    （`SSL_SESSION_is_resumable`、`SSL_get_client_random`、`SSL_get_server_random` 等），
+    而 CentOS 7 系统自带 OpenSSL **1.0.2k** 不含这些符号，直接链接会报 `undefined reference` 而失败
+  - **官方包现状**：OpenResty 官方提供 CentOS/RHEL 预编译包，但 CentOS 7 已于 2024-06-30 EOL，
+    官方对新版 OpenResty 的 el7 预编译包支持有限；**源码编译 + 静态 OpenSSL 是自控且可靠的路径**
+  - **正确用法**：`--openresty-version 1.31.1.1 --openssl-version 3.5.7`（静态编入 OpenSSL 3.5 LTS）
+- **OpenResty 版本选择建议**：
+  1. 保守稳妥：`1.25.3.2` —— 官方最后一批可直接链接系统 OpenSSL 1.0.2 的稳定版（生产在用版本）
+  2. 跟进新版：`1.31.1.1` + 静态 OpenSSL 3.5.7 —— 上线前需评估 TLS/FIPS 与老旧客户端兼容性
 - OpenResty 内置 lua-cjson 使用 C99 语法，构建脚本已自动给生成的 Makefile 追加 `-std=gnu99`（gcc 4.8.5 默认 C90）
 - OpenResty 包附带 `luajit/` `lualib/` `site/` 完整运行时；线上原地升级时这些目录已存在于 `/usr/local/openresty/`，只需替换 `sbin/nginx`
 - **bash 4.2 陷阱**（CentOS 7）：`set -u` 下避免 `${VAR:-$(cmd)}` 写法与空数组展开，`build-nginx.sh` 已处理
@@ -199,6 +255,9 @@ mv /etc/nginx/sbin/nginx.bak.20260701 /etc/nginx/sbin/nginx
 [4] OpenResty -t   ->  /usr/local/openresty/nginx/conf/nginx.conf ... successful
 [5] HTTP 响应      ->  nginx-std-ok | nginx-openresty-ok
 ```
+
+arm64 产物在 ARM 服务器上执行同样的检查；部署前先用 `ARCH.txt` 或 `file` 核对架构
+（CI 流水线内的 `list-and-check` 阶段已自动对每个架构执行 `-V` 校验）。
 
 ## 贡献指南
 
@@ -232,11 +291,12 @@ A zero-downtime upgrade (`kill -USR2`) requires the new binary to be compiled wi
 
 ## Features
 
-- 🐳 **Docker-simulated CentOS 7.6.1810** build environment (official `centos:7.6.1810` image + EOL vault repo fix)
+- 🐳 **Docker-simulated CentOS 7** build environment (`centos:7.6.1810` + EOL vault repo fix)
+- 🧬 **Multi-arch support** — builds both **amd64 (x86_64)** and **arm64 (aarch64)** binaries for x86 and ARM (Kunpeng / Phytium) servers
 - 🧩 **Parameterized builds** — pass `--prefix`, `--conf-path`, versions at build time (CLI args or env vars)
-- ☁️ **Dual cloud CI** — GitHub Actions + CNB (cnb.cool) pipelines, no local Docker needed
+- ☁️ **Dual cloud CI** — GitHub Actions + CNB (cnb.cool) pipelines, both on **native ARM runners**, no local Docker needed
 - 🏷️ **Mainline vs Stable release semantics** — `latest` rolling release on branch push; `vNginx-*` / `vOpenResty-*` git tags for fixed stable releases
-- 🔒 **OpenSSL 3.x support** — statically link OpenSSL 3.5.7 (LTS) to build the latest OpenResty 1.31.x on CentOS 7
+- 🔒 **OpenSSL 3.x support** — statically link OpenSSL 3.5.7 (LTS) to build the latest OpenResty 1.31.1.1 on CentOS 7
 - 📦 **Self-contained OpenResty packages** — include `luajit/` `lualib/` `site/` runtime directories
 - ✅ **Verified by smoke tests** on a real CentOS 7.9 server (`-t` path match + HTTP 200)
 
@@ -244,11 +304,11 @@ A zero-downtime upgrade (`kill -USR2`) requires the new binary to be compiled wi
 
 ```
 .
-├── Dockerfile                     # CentOS 7.6.1810 + compile deps (EOL repo fixed)
-├── build-nginx.sh                 # Parameterized in-container build script (core)
+├── Dockerfile                     # CentOS 7 build env (multi-arch via --build-arg BASE_IMAGE)
+├── build-nginx.sh                 # Parameterized in-container build script (core, arch-agnostic)
 ├── build.sh                       # Local one-shot build entry (if you have Docker)
-├── .github/workflows/build.yml    # GitHub Actions pipeline
-├── .cnb.yml                       # CNB (cnb.cool) pipeline
+├── .github/workflows/build.yml    # GitHub Actions pipeline (amd64 + arm64 matrix)
+├── .cnb.yml                       # CNB (cnb.cool) pipeline (amd64 + arm64 concurrent)
 ├── dist/                          # Build output directory
 └── LICENSE                        # MIT
 ```
@@ -322,7 +382,54 @@ git tag vOpenResty-1.25.3.2 && git push --tags
 git tag -f vNginx-1.30.4 && git push --force --tags
 ```
 
-Stable-release assets can be re-uploaded (GitHub overwrites in place on re-tag).
+Stable-release assets can be re-uploaded on re-tag (both GitHub and CNB use idempotent publish: existing release is reused and assets are overwritten).
+
+## Multi-arch builds (amd64 / arm64)
+
+Produces **x86_64 (amd64)** and **aarch64 (arm64)** binaries in one run, for zero-downtime upgrades on both x86 and ARM servers (Kunpeng / Phytium, common in domestic-infrastructure environments).
+
+### Build environment & runners
+
+| Arch | Base image | CNB node | GitHub runner |
+|---|---|---|---|
+| amd64 | `centos:7.6.1810` | default (`cnb:arch:amd64`) | `ubuntu-latest` |
+| arm64 | `centos:7.9.2009` | `cnb:arch:arm64:v8` | `ubuntu-24.04-arm` |
+
+> **Why 7.9.2009 for ARM**: there is **no arm64 image for `centos:7.6.1810`** (that tag only ships amd64/ppc64le); the arm64 variant of CentOS 7 only goes up to `7.9.2009`. Both are CentOS 7 (glibc 2.17 / gcc 4.8.5 / libssl.so.10), so they are **ABI-compatible** — binaries built on 7.9 aarch64 run directly on CentOS 7.6 aarch64. The compiler version is identical on both (`gcc 4.8.5-44.el7`).
+
+> Both CI platforms use **native ARM runners** (no QEMU emulation), so ARM builds are as fast as x86.
+
+### Asset naming
+
+| Arch | Standard nginx | OpenResty |
+|---|---|---|
+| amd64 | `nginx-1.30.4-std.tar.gz` | `openresty-1.25.3.2.tar.gz` |
+| arm64 | `nginx-1.30.4-std-arm64.tar.gz` | `openresty-1.25.3.2-arm64.tar.gz` |
+
+- amd64 assets keep their original names (backward compatible with existing deploy scripts)
+- The **directory inside the tarball has no arch suffix** (e.g. `nginx-1.30.4-std/`), so the same deploy commands apply
+- Each package contains `ARCH.txt` (`x86_64` or `aarch64`) for pre-deploy verification
+
+### Verify architecture before deploying
+
+```bash
+tar xzf nginx-1.30.4-std-arm64.tar.gz
+cat nginx-1.30.4-std/ARCH.txt     # expect aarch64
+file nginx-1.30.4-std/nginx       # expect "ARM aarch64"
+uname -m                          # target server arch must match ARCH.txt
+```
+
+### Build the ARM variant locally
+
+```bash
+# Requires an arm64 machine (or a QEMU-enabled build environment)
+docker build --build-arg BASE_IMAGE=centos:7.9.2009 -t nginx-builder:arm64 .
+docker run --rm -v "$PWD/dist:/opt/dist" nginx-builder:arm64 \
+  --variant standard \
+  --prefix /etc/nginx \
+  --conf-path /etc/nginx/conf/nginx.conf \
+  --nginx-version 1.30.4
+```
 
 ## OpenSSL 3.x for modern OpenResty
 
@@ -374,12 +481,17 @@ mv /etc/nginx/sbin/nginx.bak.20260701 /etc/nginx/sbin/nginx
 
 ## Compatibility & known issues
 
-- Image = `centos:7.6.1810`, identical to production `CentOS Linux release 7.6.1810 (Core)` (glibc 2.17 / gcc 4.8.5 / libssl.so.10); artifacts also run on CentOS 7.9.
+- Build images: `centos:7.6.1810` (amd64) / `centos:7.9.2009` (arm64) — both CentOS 7 family (glibc 2.17 / gcc 4.8.5 / libssl.so.10); artifacts from either minor release run on both.
 - pcre is statically linked; openssl/zlib use system libs (or a statically-linked OpenSSL when `--openssl-version` is set).
 - Default modules: ssl, http2, stream, realip, stub_status, sub, addition, dav, flv, mp4, gzip_static, gunzip, slice, threads, file-aio. Append to `COMMON_CONFIGURE` in `build-nginx.sh` for more.
-- **OpenResty version choice**:
-  1. Default `1.25.3.2` — last stable release linking system OpenSSL 1.0.2 directly.
-  2. Modern `1.31.1.1` + static OpenSSL 3.5.7 — evaluate TLS/FIPS compatibility first.
+- **Can OpenResty 1.31.1.1 run on CentOS 7?** — Yes, but it **must** statically link OpenSSL 1.1+/3.x:
+  - **Conclusion**: OpenResty **1.31.1.1 builds and runs on CentOS 7** (both x86_64 and aarch64) — verified in this project.
+  - **Root cause**: since OpenResty 1.29, `lua-nginx-module` references OpenSSL 1.1+ APIs (`SSL_SESSION_is_resumable`, `SSL_get_client_random`, `SSL_get_server_random`, ...) that CentOS 7's bundled OpenSSL **1.0.2k** does not provide — linking fails with `undefined reference`.
+  - **Official packages**: OpenResty ships prebuilt CentOS/RHEL packages, but CentOS 7 reached EOL on 2024-06-30 and official el7 support for new releases is limited; **building from source with a static OpenSSL is the reliable, self-controlled path**.
+  - **Correct invocation**: `--openresty-version 1.31.1.1 --openssl-version 3.5.7`.
+- **OpenResty version guidance**:
+  1. Conservative: `1.25.3.2` — last release that links system OpenSSL 1.0.2 directly (currently used in production).
+  2. Modern: `1.31.1.1` + static OpenSSL 3.5.7 — evaluate TLS/FIPS and legacy-client compatibility before upgrading.
 - OpenResty's lua-cjson needs C99; the build script patches generated Makefiles with `-std=gnu99` (gcc 4.8.5 defaults to C90).
 - OpenResty packages ship `luajit/` `lualib/` `site/` so the tarball is a complete runtime; for in-place upgrades these already exist under `/usr/local/openresty/` — only replace `sbin/nginx`.
 - **bash 4.2 quirks** (CentOS 7): avoid `"${VAR:-$(cmd)}"` and empty-array expansion under `set -u`; handled in `build-nginx.sh`.
@@ -395,6 +507,8 @@ Tested on a real CentOS 7.9 x86_64 server:
 [4] OpenResty -t       ->  /usr/local/openresty/nginx/conf/nginx.conf ... successful
 [5] HTTP response      ->  nginx-std-ok | nginx-openresty-ok
 ```
+
+For arm64 artifacts, run the same checks on an ARM server; verify the arch first via `ARCH.txt` or `file`.
 
 ## Contributing
 

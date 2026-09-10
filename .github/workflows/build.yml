@@ -1,5 +1,5 @@
 # =============================================================================
-# nginx-docker-build · GitHub Actions 构建流水线
+# nginx-docker-build · GitHub Actions 构建流水线（多架构 amd64 + arm64）
 #
 # 版本语义（主线 vs 稳定版）：
 #   - 主线版本：push 到 main 分支自动构建默认版本两套，发布到固定 Release 标签
@@ -8,12 +8,15 @@
 #     从 tag 名解析出要构建的版本，只构建对应那一套，发布到同名 tag（固化）
 #   - 手动触发：workflow_dispatch 输入任意版本/路径参数，按版本标签发布
 #
-# 触发：
-#   push branches [main]        -> 主线构建
-#   push tags [vNginx-*, vOpenResty-*] -> 稳定版构建
-#   workflow_dispatch           -> 手动构建任意版本
+# 多架构（matrix 并发）：
+#   - amd64：runner ubuntu-latest + 基础镜像 centos:7.6.1810（与生产 x86_64 一致）
+#   - arm64：runner ubuntu-24.04-arm（GitHub 官方原生 ARM64，公开仓库免费）
+#            + 基础镜像 centos:7.9.2009（官方 CentOS 7 的 arm64 变体；
+#              7.6.1810 无 arm64 镜像；同为 glibc 2.17，ABI 兼容）
+#   - arm64 产物文件名带 -arm64 后缀；两个 job 并发写同一 Release，
+#     采用 --clobber 覆盖同名附件（不删除其他架构的附件）
 #
-# 产物：Release 附件（tar.gz）+ Actions Artifact（nginx-binaries，30天）
+# 产物：Release 附件（tar.gz）+ Actions Artifact（nginx-binaries-{arch}，30天）
 # =============================================================================
 name: build-nginx
 
@@ -49,8 +52,24 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+            base_image: centos:7.6.1810
+            suffix: ""
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            base_image: centos:7.9.2009
+            suffix: "-arm64"
+    runs-on: ${{ matrix.runner }}
     env:
+      ARCH_NAME: ${{ matrix.arch }}
+      ARCH_SUFFIX: ${{ matrix.suffix }}
+      BASE_IMAGE: ${{ matrix.base_image }}
+      IMAGE_TAG: nginx-builder:${{ matrix.arch }}
       PREFIX: ${{ github.event.inputs.prefix || '/etc/nginx' }}
       CONF_PATH: ${{ github.event.inputs.conf-path || '/etc/nginx/conf/nginx.conf' }}
       NGINX_VERSION: ${{ github.event.inputs.nginx-version || '1.30.4' }}
@@ -87,8 +106,13 @@ jobs:
             echo ">>> 场景: 主线构建（main 分支）"
           fi
 
-      - name: 构建编译镜像（centos:7.6.1810）
-        run: docker build -t nginx-builder:centos7.6 .
+      - name: 构建编译镜像（${{ matrix.base_image }} / ${{ matrix.arch }}）
+        run: |
+          echo ">>> runner 架构: $(uname -m) | 目标架构: ${ARCH_NAME}"
+          docker build \
+            --build-arg BASE_IMAGE="${BASE_IMAGE}" \
+            -t "${IMAGE_TAG}" .
+          docker run --rm "${IMAGE_TAG}" --help 2>&1 | head -3 || true
 
       # ── 构建标准 nginx（主线/手动总是构建；tag 场景仅当 vNginx-*） ──
       - name: 构建标准 nginx
@@ -96,10 +120,10 @@ jobs:
         run: |
           V="${BUILD_VERSION:-$NGINX_VERSION}"
           mkdir -p dist
-          echo ">>> 构建标准 nginx ${V}（prefix=${PREFIX}）"
+          echo ">>> 构建标准 nginx ${V}（prefix=${PREFIX} / ${ARCH_NAME}）"
           docker run --rm \
             -v "$PWD/dist:/opt/dist" \
-            nginx-builder:centos7.6 \
+            "${IMAGE_TAG}" \
             --variant standard \
             --prefix "$PREFIX" \
             --conf-path "$CONF_PATH" \
@@ -112,11 +136,11 @@ jobs:
         run: |
           V="${BUILD_VERSION:-$OPENRESTY_VERSION}"
           mkdir -p dist
-          echo ">>> 构建 OpenResty ${V}"
+          echo ">>> 构建 OpenResty ${V}（${ARCH_NAME}）"
           if [ -n "$OPENSSL_VERSION" ]; then
             docker run --rm \
               -v "$PWD/dist:/opt/dist" \
-              nginx-builder:centos7.6 \
+              "${IMAGE_TAG}" \
               --variant openresty \
               --openresty-version "$V" \
               --openssl-version "$OPENSSL_VERSION" \
@@ -124,7 +148,7 @@ jobs:
           else
             docker run --rm \
               -v "$PWD/dist:/opt/dist" \
-              nginx-builder:centos7.6 \
+              "${IMAGE_TAG}" \
               --variant openresty \
               --openresty-version "$V" \
               --output /opt/dist
@@ -135,6 +159,7 @@ jobs:
           ls -lhR dist/ || true
           for d in dist/*/; do
             echo "===== $d ====="
+            cat "$d/ARCH.txt" 2>/dev/null || true
             if [ -d "$d/luajit" ]; then
               LD_LIBRARY_PATH="$d/luajit/lib" "$d/nginx" -V 2>&1 | head -3
             else
@@ -147,21 +172,22 @@ jobs:
           set -e
           cd dist
           for d in */; do
-            tar czf "${d%/}.tar.gz" "${d%/}"
+            tar czf "${d%/}${ARCH_SUFFIX}.tar.gz" "${d%/}"
           done
           ls -lh *.tar.gz
 
       - name: 上传产物（Artifact 补充）
         uses: actions/upload-artifact@v4
         with:
-          name: nginx-binaries
+          name: nginx-binaries-${{ matrix.arch }}
           path: dist/
           retention-days: 30
 
       # ── 发布 Release ──
-      # 主线 -> latest（覆盖更新）；tag -> 同名稳定版（更新）；手动 -> 版本标签
-      # 注意：title 使用英文；notes 使用 --notes-file（文件方式换行才能生效，
-      #       --notes 传参时 \n 是字面量不会转成换行）
+      # 主线 -> latest；tag -> 同名稳定版；手动 -> 版本标签
+      # 并发安全：两个架构的 job 同时写同一 Release，
+      #   已存在的附件用 --clobber 覆盖同名文件，绝不删除其他架构的附件。
+      # title 使用英文；notes 使用 --notes-file（--notes 中的 \n 是字面量不会换行）
       - name: 发布 Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -173,81 +199,82 @@ jobs:
 
           publish() {
             local tag="$1" files="$2" title="$3" notes_file="$4" latest_flag="$5"
-            echo ">>> 发布/更新 Release: $tag"
+            echo ">>> 发布/更新 Release: $tag（附件: $files）"
             if gh release view "$tag" --json id -q .id >/dev/null 2>&1; then
-              # 存在 -> 删旧附件、传新附件（更新文件）
-              gh release view "$tag" --json assets -q '.assets[]?.name' | while read -r f; do
-                [ -z "$f" ] && continue
-                aid=$(gh release view "$tag" --json assets -q ".assets[] | select(.name==\"$f\") | .id")
-                gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${aid}" >/dev/null 2>&1 || true
-              done
+              # 已存在：仅覆盖同名附件，不删除其他架构的附件（避免并发互删）
               for f in $files; do gh release upload "$tag" "$f" --clobber; done
               gh release edit "$tag" --title "$title" --notes-file "$notes_file" --draft=false $latest_flag
             else
+              # 不存在：创建；并发下另一架构可能已抢先创建，失败则回退为上传附件
               gh release create "$tag" $files --title "$title" --notes-file "$notes_file" \
-                --target "$GITHUB_SHA" $latest_flag
+                --target "$GITHUB_SHA" $latest_flag \
+                || { for f in $files; do gh release upload "$tag" "$f" --clobber; done; }
             fi
           }
 
           if [ "$SCENE" = "mainline" ]; then
-            NGINX_FILE="nginx-${NGINX_VERSION}-std.tar.gz"
-            OR_FILE="openresty-${OPENRESTY_VERSION}.tar.gz"
+            NGINX_FILE="nginx-${NGINX_VERSION}-std${ARCH_SUFFIX}.tar.gz"
+            OR_FILE="openresty-${OPENRESTY_VERSION}${ARCH_SUFFIX}.tar.gz"
             cat > /tmp/notes_mainline.md <<EOF
           ## Mainline (latest)
 
-          Auto-built on every push to main branch. Rolling update.
+          Auto-built on every push to main branch. Rolling update. Multi-arch: amd64 + arm64.
 
-          | Type | Version | File |
-          |------|---------|------|
-          | Standard nginx | ${NGINX_VERSION} | ${NGINX_FILE} |
-          | OpenResty | ${OPENRESTY_VERSION} | ${OR_FILE} |
+          | Type | Version | amd64 asset | arm64 asset |
+          |------|---------|-------------|------------|
+          | Standard nginx | ${NGINX_VERSION} | nginx-${NGINX_VERSION}-std.tar.gz | nginx-${NGINX_VERSION}-std-arm64.tar.gz |
+          | OpenResty | ${OPENRESTY_VERSION} | openresty-${OPENRESTY_VERSION}.tar.gz | openresty-${OPENRESTY_VERSION}-arm64.tar.gz |
 
-          Build env: Docker CentOS 7.6.1810 (glibc 2.17 / gcc 4.8.5 / ${OPENSSL_NOTE})
+          Build env: CentOS 7.6.1810 (amd64) / CentOS 7.9.2009 (arm64), glibc 2.17 / gcc 4.8.5 / ${OPENSSL_NOTE}
           Config paths: ${CONF_PATH} / /usr/local/openresty/nginx/conf/nginx.conf
           EOF
             publish "latest" "$NGINX_FILE $OR_FILE" \
               "Mainline (latest)" /tmp/notes_mainline.md "--latest"
           elif [ "$SCENE" = "tag" ]; then
             if [ "$BUILD_VARIANT" = "standard" ]; then
-              FILE="nginx-${BUILD_VERSION}-std.tar.gz"
+              FILE="nginx-${BUILD_VERSION}-std${ARCH_SUFFIX}.tar.gz"
               cat > /tmp/notes_std.md <<EOF
           ## Stable nginx ${BUILD_VERSION}
 
-          Triggered by git tag ${RELEASE_TAG}. Fixed version.
+          Triggered by git tag ${RELEASE_TAG}. Fixed version. Multi-arch: amd64 + arm64.
 
-          - Asset: ${FILE}
+          - amd64 asset: nginx-${BUILD_VERSION}-std.tar.gz
+          - arm64 asset: nginx-${BUILD_VERSION}-std-arm64.tar.gz
           - Config path: ${CONF_PATH}
-          - Build env: Docker CentOS 7.6.1810 (glibc 2.17 / gcc 4.8.5 / ${OPENSSL_NOTE})
+          - Build env: CentOS 7.6.1810 (amd64) / CentOS 7.9.2009 (arm64), glibc 2.17 / gcc 4.8.5 / ${OPENSSL_NOTE}
           EOF
               publish "$RELEASE_TAG" "$FILE" \
                 "Stable nginx ${BUILD_VERSION}" /tmp/notes_std.md "--latest=false"
             else
-              FILE="openresty-${BUILD_VERSION}.tar.gz"
+              FILE="openresty-${BUILD_VERSION}${ARCH_SUFFIX}.tar.gz"
               cat > /tmp/notes_std.md <<EOF
           ## Stable OpenResty ${BUILD_VERSION}
 
-          Triggered by git tag ${RELEASE_TAG}. Fixed version.
+          Triggered by git tag ${RELEASE_TAG}. Fixed version. Multi-arch: amd64 + arm64.
 
-          - Asset: ${FILE}
+          - amd64 asset: openresty-${BUILD_VERSION}.tar.gz
+          - arm64 asset: openresty-${BUILD_VERSION}-arm64.tar.gz
           - Config path: /usr/local/openresty/nginx/conf/nginx.conf
           - Includes luajit / lualib / site runtime
-          - Build env: Docker CentOS 7.6.1810 (glibc 2.17 / gcc 4.8.5 / ${OPENSSL_NOTE})
+          - Build env: CentOS 7.6.1810 (amd64) / CentOS 7.9.2009 (arm64), glibc 2.17 / gcc 4.8.5 / ${OPENSSL_NOTE}
           EOF
               publish "$RELEASE_TAG" "$FILE" \
                 "Stable OpenResty ${BUILD_VERSION}" /tmp/notes_std.md "--latest=false"
             fi
           else
             # dispatch：按输入版本发布版本标签（各自独立）
-            NGINX_FILE="nginx-${NGINX_VERSION}-std.tar.gz"
-            OR_FILE="openresty-${OPENRESTY_VERSION}.tar.gz"
+            NGINX_FILE="nginx-${NGINX_VERSION}-std${ARCH_SUFFIX}.tar.gz"
+            OR_FILE="openresty-${OPENRESTY_VERSION}${ARCH_SUFFIX}.tar.gz"
             if [ -f "$NGINX_FILE" ]; then
               cat > /tmp/notes_std.md <<EOF
           ## Stable nginx ${NGINX_VERSION}
 
-          Built manually via workflow_dispatch.
+          Built manually via workflow_dispatch. Multi-arch: amd64 + arm64.
 
+          - amd64 asset: nginx-${NGINX_VERSION}-std.tar.gz
+          - arm64 asset: nginx-${NGINX_VERSION}-std-arm64.tar.gz
           - Config path: ${CONF_PATH}
-          - Build env: Docker CentOS 7.6.1810 (glibc 2.17 / gcc 4.8.5 / ${OPENSSL_NOTE})
+          - Build env: CentOS 7.6.1810 (amd64) / CentOS 7.9.2009 (arm64), glibc 2.17 / gcc 4.8.5 / ${OPENSSL_NOTE}
           EOF
               publish "vNginx-${NGINX_VERSION}" "$NGINX_FILE" \
                 "Stable nginx ${NGINX_VERSION}" /tmp/notes_std.md "--latest=false"
@@ -256,11 +283,13 @@ jobs:
               cat > /tmp/notes_std.md <<EOF
           ## Stable OpenResty ${OPENRESTY_VERSION}
 
-          Built manually via workflow_dispatch.
+          Built manually via workflow_dispatch. Multi-arch: amd64 + arm64.
 
+          - amd64 asset: openresty-${OPENRESTY_VERSION}.tar.gz
+          - arm64 asset: openresty-${OPENRESTY_VERSION}-arm64.tar.gz
           - Config path: /usr/local/openresty/nginx/conf/nginx.conf
           - Includes luajit / lualib / site runtime
-          - Build env: Docker CentOS 7.6.1810 (glibc 2.17 / gcc 4.8.5 / ${OPENSSL_NOTE})
+          - Build env: CentOS 7.6.1810 (amd64) / CentOS 7.9.2009 (arm64), glibc 2.17 / gcc 4.8.5 / ${OPENSSL_NOTE}
           EOF
               publish "vOpenResty-${OPENRESTY_VERSION}" "$OR_FILE" \
                 "Stable OpenResty ${OPENRESTY_VERSION}" /tmp/notes_std.md "--latest=false"
@@ -269,6 +298,6 @@ jobs:
 
       - name: 汇总
         run: |
-          echo "场景: $SCENE"
+          echo "架构: ${ARCH_NAME} | 场景: ${SCENE}"
           echo "构建产物:"
           ls -lh dist/*.tar.gz 2>/dev/null || echo "（无 tar.gz）"
