@@ -1,0 +1,443 @@
+#!/usr/bin/env bash
+# =============================================================
+# install.sh - nginx / OpenResty 离线一键安装（更新）脚本
+#
+# 特点：
+#   * 完全离线 —— 不联网下载任何内容，只使用当前目录下已有的二进制包
+#   * 自动识别 —— 扫描本目录的 *.tar.gz，解析出「类型 / 版本 / 架构」
+#   * 架构校验 —— 与包内 ARCH.txt 及本机 uname -m 双重比对，不匹配直接拒绝
+#   * 智能取路径 —— 从包内 nginx-V.txt 解析 --prefix/--sbin-path/--pid-path，
+#                    自动定位目标安装位置（与包的编译配置完全一致）
+#   * 版本决策 —— 与已安装版本比较：新版才更新；同版本/降级需 --force
+#   * 平滑升级 —— 替换二进制后用 USR2 热升级（不中断连接），失败给出回滚步骤
+#   * 自动备份 —— 旧二进制备份为 nginx.bak.<时间戳>
+#
+# 用法：
+#   bash install.sh                     # 自动识别并安装/更新（含确认）
+#   bash install.sh -y                  # 跳过确认，直接执行
+#   bash install.sh -n                  # 预演（dry-run，不写任何文件）
+#   bash install.sh -l                  # 只列出当前目录可用包
+#   bash install.sh -f nginx-1.30.4-std.tar.gz    # 只处理指定包
+#   bash install.sh -t openresty        # 只处理指定类型（nginx / openresty）
+#   bash install.sh -p /etc/nginx       # 覆盖包内 prefix
+#   bash install.sh --force             # 同版本重装 / 允许降级
+#   bash install.sh --no-restart        # 只替换二进制，不触发平滑升级
+#
+# 包来源（Release 附件，与本脚本放在同一目录）：
+#   nginx-<版本>-std[-arm64].tar.gz
+#   openresty-<版本>[-arm64].tar.gz
+# =============================================================
+set -euo pipefail
+
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WORK_DIR="$(pwd)"
+
+# ---------- 参数默认值 ----------
+PKG_DIR=""            # 包目录（默认：当前目录 + 脚本目录）
+ONLY_FILE=""          # 只处理指定包文件
+ONLY_TYPE=""          # 只处理指定类型
+FORCE_PREFIX=""       # 覆盖 prefix
+ASSUME_YES=0          # -y
+DRY_RUN=0             # -n
+LIST_ONLY=0           # -l
+NO_RESTART=0          # --no-restart
+ALLOW_FORCE=0         # --force（允许同版本重装/降级）
+TMP_DIR=""
+
+# ---------- 输出 ----------
+if [ -t 1 ]; then
+  C_R='\033[31m'; C_G='\033[32m'; C_Y='\033[33m'; C_C='\033[36m'; C_0='\033[0m'
+else
+  C_R=''; C_G=''; C_Y=''; C_C=''; C_0=''
+fi
+info()  { printf "${C_G}[INFO]${C_0}  %s\n" "$*"; }
+warn()  { printf "${C_Y}[WARN]${C_0}  %s\n" "$*"; }
+error() { printf "${C_R}[ERROR]${C_0} %s\n" "$*" >&2; }
+step()  { printf "\n${C_C}==> %s${C_0}\n" "$*"; }
+die()   { error "$*"; exit 1; }
+
+cleanup() {
+  # 注意：EXIT trap 里最后一条命令的返回值会成为脚本退出码，必须显式 return 0
+  if [ -n "${TMP_DIR:-}" ] && [ -d "${TMP_DIR}" ]; then
+    rm -rf "${TMP_DIR}"
+  fi
+  return 0
+}
+trap cleanup EXIT
+
+usage() { sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; exit 0; }
+
+# ---------- 工具函数 ----------
+# 本机架构（归一化）
+detect_arch() {
+  case "$(uname -m)" in
+    x86_64|amd64)     echo "x86_64" ;;
+    aarch64|arm64)    echo "aarch64" ;;
+    *)                echo "unknown" ;;
+  esac
+}
+
+# 版本比较：$1 > $2 返回 0
+version_gt() {
+  [ "$1" = "$2" ] && return 1
+  [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | tail -n1)" = "$1" ]
+}
+
+# 解析包文件名 -> "类型|版本|架构"（无法识别返回 1）
+parse_pkg_name() {
+  local base="$1" t="" v="" a=""
+  case "$base" in
+    nginx-*-std-arm64.tar.gz) t=nginx;     v="${base#nginx-}";     v="${v%-std-arm64.tar.gz}"; a=aarch64 ;;
+    nginx-*-std.tar.gz)       t=nginx;     v="${base#nginx-}";     v="${v%-std.tar.gz}";       a=x86_64  ;;
+    openresty-*-arm64.tar.gz) t=openresty; v="${base#openresty-}"; v="${v%-arm64.tar.gz}";     a=aarch64 ;;
+    openresty-*.tar.gz)       t=openresty; v="${base#openresty-}"; v="${v%.tar.gz}";           a=x86_64  ;;
+    *) return 1 ;;
+  esac
+  [ -n "$v" ] || return 1
+  printf '%s|%s|%s\n' "$t" "$v" "$a"
+}
+
+# 从 nginx-V.txt 提取 configure 参数值：extract_arg <file> <argname>
+extract_arg() {
+  [ -f "$1" ] || return 1
+  grep -oE -- "--$2=[^ ]+" "$1" 2>/dev/null | head -n1 | cut -d= -f2- || true
+}
+
+# 读取已安装二进制版本：installed_ver <bin> [rt_root]
+installed_ver() {
+  local bin="$1" rt="${2:-}" out=""
+  [ -x "$bin" ] || return 1
+  if [ -n "$rt" ] && [ -d "$rt/luajit/lib" ]; then
+    out="$(LD_LIBRARY_PATH="$rt/luajit/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$bin" -v 2>&1 || true)"
+  else
+    out="$("$bin" -v 2>&1 || true)"
+  fi
+  # 形如 "nginx version: nginx/1.30.4" 或 "nginx version: openresty/1.25.3.2"
+  printf '%s\n' "$out" | sed -n 's|.*/\([0-9][0-9.]*\).*|\1|p' | head -n1
+}
+
+confirm() {
+  [ "$ASSUME_YES" = 1 ] && return 0
+  if [ ! -t 0 ]; then
+    die "非交互环境请显式加 -y 确认执行（或先用 -n 预演）"
+  fi
+  printf '%s [y/N] ' "$1"
+  read -r ans </dev/tty || ans=""
+  case "$ans" in y|Y|yes|YES) return 0 ;; *) return 1 ;; esac
+}
+
+# ---------- 入口参数 ----------
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -d|--dir)      PKG_DIR="$2"; shift 2 ;;
+    -f|--file)     ONLY_FILE="$2"; shift 2 ;;
+    -t|--type)     ONLY_TYPE="$2"; shift 2 ;;
+    -p|--prefix)   FORCE_PREFIX="$2"; shift 2 ;;
+    -y|--yes)      ASSUME_YES=1; shift ;;
+    -n|--dry-run)  DRY_RUN=1; shift ;;
+    -l|--list)     LIST_ONLY=1; shift ;;
+    --force)       ALLOW_FORCE=1; shift ;;
+    --no-restart)  NO_RESTART=1; shift ;;
+    -h|--help)     usage ;;
+    *)             die "未知参数: $1（用 -h 查看帮助）" ;;
+  esac
+done
+
+[ "$(id -u)" = "0" ] || [ "${INSTALL_SH_ALLOW_NONROOT:-0}" = "1" ] || {
+  # 只有真正执行安装/更新才需要 root；-l / -n 只读操作不需要
+  if [ "$LIST_ONLY" = 1 ] || [ "$DRY_RUN" = 1 ]; then
+    warn "当前非 root，仅执行只读操作（-l/-n）"
+  else
+    die "需要 root 权限（安装路径在 /etc、/usr/local 下），请用 sudo 执行"
+  fi
+}
+
+ARCH="$(detect_arch)"
+[ "$ARCH" != "unknown" ] || die "不支持的本机架构: $(uname -m)（仅支持 x86_64 / aarch64）"
+
+# ---------- 1. 收集候选包 ----------
+step "1/6 扫描离线包"
+SCAN_DIRS=()
+[ -n "$PKG_DIR" ] && SCAN_DIRS+=("$PKG_DIR")
+SCAN_DIRS+=("$WORK_DIR")
+[ "$SELF_DIR" != "$WORK_DIR" ] && SCAN_DIRS+=("$SELF_DIR")
+
+CANDIDATES=""   # 每行: 类型|版本|架构|绝对路径
+for d in "${SCAN_DIRS[@]}"; do
+  [ -d "$d" ] || continue
+  for f in "$d"/*.tar.gz; do
+    [ -f "$f" ] || continue
+    base="$(basename "$f")"
+    [ -n "$ONLY_FILE" ] && [ "$base" != "$ONLY_FILE" ] && continue
+    parsed="$(parse_pkg_name "$base" || true)"
+    [ -n "$parsed" ] || continue
+    IFS='|' read -r t v a <<<"$parsed"
+    [ -n "$ONLY_TYPE" ] && [ "$t" != "$ONLY_TYPE" ] && continue
+    CANDIDATES="${CANDIDATES}${t}|${v}|${a}|${f}"$'\n'
+  done
+done
+CANDIDATES="$(printf '%s' "$CANDIDATES" | sed '/^$/d' | sort -u)"
+
+if [ -z "$CANDIDATES" ]; then
+  suffix=""
+  [ "$ARCH" = "aarch64" ] && suffix="-arm64"
+  error "当前目录未找到可识别的离线包"
+  info  "请把 Release 附件与本脚本放在同一目录，例如（本机架构 ${ARCH}）："
+  info  "    nginx-1.30.4-std${suffix}.tar.gz"
+  info  "    openresty-1.25.3.2${suffix}.tar.gz"
+  exit 1
+fi
+
+# 首次展示全部识别结果
+printf '  本机架构: %s\n' "$ARCH"
+printf '  %-12s %-12s %-10s %s\n' "类型" "版本" "架构" "文件"
+while IFS='|' read -r t v a f; do
+  [ -n "$t" ] || continue
+  mark=""
+  [ "$a" = "$ARCH" ] && mark=" ✓" || mark=" ✗(架构不符)"
+  printf '  %-12s %-12s %-10s %s%s\n' "$t" "$v" "$a" "$(basename "$f")" "$mark"
+done <<<"$CANDIDATES"
+
+if [ "$LIST_ONLY" = 1 ]; then
+  echo
+  info "仅列出（-l），未执行任何操作"
+  exit 0
+fi
+
+# ---------- 2. 过滤架构 + 每种类型取最高版本 ----------
+step "2/6 选择待处理包"
+SELECTED=""
+for t in $(printf '%s\n' "$CANDIDATES" | cut -d'|' -f1 | sort -u); do
+  best_v=""; best_f=""; best_a=""
+  while IFS='|' read -r ct cv ca cf; do
+    [ "$ct" = "$t" ] || continue
+    # 架构必须与包文件名一致，且与本机一致
+    if [ "$ca" != "$ARCH" ]; then
+      warn "跳过 $ct $cv（包架构 $ca ≠ 本机 $ARCH）：$(basename "$cf")"
+      continue
+    fi
+    if [ -z "$best_v" ] || version_gt "$cv" "$best_v"; then
+      best_v="$cv"; best_f="$cf"; best_a="$ca"
+    fi
+  done <<<"$CANDIDATES"
+  [ -n "$best_v" ] && SELECTED="${SELECTED}${t}|${best_v}|${best_a}|${best_f}"$'\n'
+done
+SELECTED="$(printf '%s' "$SELECTED" | sed '/^$/d')"
+
+[ -n "$SELECTED" ] || die "没有与本机架构（$ARCH）匹配的包；arm64 机器请使用文件名带 -arm64 的包"
+
+# ---------- 3. 解压并解析每个包 ----------
+step "3/6 解析包内容"
+TMP_DIR="$(mktemp -d /tmp/nginx-install.XXXXXX)"
+PLANS=""   # 每行: 类型|版本|架构|包文件|prefix|sbin_path|pid_path|状态
+
+while IFS='|' read -r t v a f; do
+  [ -n "$t" ] || continue
+  info "解析 $(basename "$f")"
+  exdir="$TMP_DIR/${t}-${v}-${a}"
+  mkdir -p "$exdir"
+  if ! tar xzf "$f" -C "$exdir" 2>/dev/null; then
+    warn "  解压失败，跳过"
+    continue
+  fi
+  inner="$(find "$exdir" -mindepth 1 -maxdepth 1 -type d | head -n1)"
+  [ -n "$inner" ] || { warn "  包内未找到目录，跳过"; continue; }
+  [ -f "$inner/nginx" ] || { warn "  包内缺少 nginx 二进制，跳过"; continue; }
+
+  # 架构二次校验（以包内 ARCH.txt 为准）
+  if [ -f "$inner/ARCH.txt" ]; then
+    pkg_arch="$(tr -d ' \r\n' < "$inner/ARCH.txt")"
+    if [ "$pkg_arch" != "$ARCH" ]; then
+      warn "  包内 ARCH.txt=$pkg_arch 与本机 $ARCH 不一致，跳过"
+      continue
+    fi
+    info "  ✓ 架构校验通过（ARCH.txt=$pkg_arch）"
+  else
+    warn "  包内无 ARCH.txt，跳过架构二次校验"
+  fi
+
+  # 从 nginx-V.txt 解析安装路径
+  vfile="$inner/nginx-V.txt"
+  prefix="$(extract_arg "$vfile" prefix || true)"
+  sbin="$(extract_arg "$vfile" sbin-path || true)"
+  pidp="$(extract_arg "$vfile" pid-path || true)"
+  [ -n "$FORCE_PREFIX" ] && prefix="$FORCE_PREFIX"
+  [ -n "$prefix" ] || prefix="/etc/nginx"
+  [ -n "$sbin" ] || sbin="${prefix}/sbin/nginx"
+  [ -n "$FORCE_PREFIX" ] && sbin="${prefix}/sbin/nginx"
+  [ -n "$pidp" ] || pidp="${prefix}/logs/nginx.pid"
+
+  # 已安装版本
+  rt_root="$(dirname "$prefix")"
+  cur="$(installed_ver "$sbin" "$rt_root" || true)"
+
+  if [ -z "$cur" ]; then
+    state="安装"
+  elif version_gt "$v" "$cur"; then
+    state="更新"
+  elif [ "$v" = "$cur" ]; then
+    state="已是该版本"
+  else
+    state="降级"
+  fi
+
+  printf '  %-10s 当前:%-12s 目标:%-12s prefix:%-28s -> %s\n' \
+    "$t" "${cur:-无}" "$v" "$prefix" "$state"
+  PLANS="${PLANS}${t}|${v}|${a}|${f}|${prefix}|${sbin}|${pidp}|${state}|${inner}"$'\n'
+done <<<"$SELECTED"
+
+PLANS="$(printf '%s' "$PLANS" | sed '/^$/d')"
+[ -n "$PLANS" ] || die "没有可执行的安装/更新项"
+
+# ---------- 4. 决策 ----------
+step "4/6 安装计划"
+TODO=""
+while IFS='|' read -r t v a f prefix sbin pidp state inner; do
+  [ -n "$t" ] || continue
+  case "$state" in
+    安装|更新)
+      printf '  ✓ %-10s %s -> %s（%s）\n' "$t" "$v" "$sbin" "$state"
+      TODO="${TODO}${t}|${v}|${a}|${f}|${prefix}|${sbin}|${pidp}|${state}|${inner}"$'\n'
+      ;;
+    已是该版本)
+      if [ "$ALLOW_FORCE" = 1 ]; then
+        printf '  ✓ %-10s %s -> %s（同版本重装，--force）\n' "$t" "$v" "$sbin"
+        TODO="${TODO}${t}|${v}|${a}|${f}|${prefix}|${sbin}|${pidp}|重装|${inner}"$'\n'
+      else
+        printf '  - %-10s %s 已是该版本，跳过（要强制重装加 --force）\n' "$t" "$v"
+      fi
+      ;;
+    降级)
+      if [ "$ALLOW_FORCE" = 1 ]; then
+        warn "  降级 ${t}: 包内 ${v} 低于已安装版本，--force 已允许执行"
+        TODO="${TODO}${t}|${v}|${a}|${f}|${prefix}|${sbin}|${pidp}|降级|${inner}"$'\n'
+      else
+        warn "  跳过降级 ${t} ${v}（如需降级请加 --force）"
+      fi
+      ;;
+  esac
+done <<<"$PLANS"
+TODO="$(printf '%s' "$TODO" | sed '/^$/d')"
+
+if [ -z "$TODO" ]; then
+  info "无需任何操作（所有包均为已安装版本）"
+  exit 0
+fi
+
+if [ "$DRY_RUN" = 1 ]; then
+  echo
+  info "预演模式（-n）：以上计划不会被执行"
+  exit 0
+fi
+
+confirm "确认执行以上 $(printf '%s\n' "$TODO" | grep -c .) 项操作？" || { info "已取消"; exit 0; }
+
+# ---------- 5. 执行 ----------
+step "5/6 执行安装/更新"
+TS="$(date +%Y%m%d_%H%M%S)"
+RC=0
+
+while IFS='|' read -r t v a f prefix sbin pidp state inner; do
+  [ -n "$t" ] || continue
+  printf '\n--- %s %s（%s）---\n' "$t" "$v" "$state"
+
+  # 目录准备
+  mkdir -p "$(dirname "$sbin")" "${prefix}/logs" "${prefix}/conf" 2>/dev/null || true
+
+  # 备份旧二进制
+  if [ -x "$sbin" ]; then
+    bak="${sbin}.bak.${TS}"
+    cp -p "$sbin" "$bak"
+    info "已备份旧二进制 -> $bak"
+  fi
+
+  # 替换二进制
+  install -m 0755 "$inner/nginx" "$sbin"
+  info "已安装: $sbin"
+
+  # OpenResty：首次安装补齐运行时目录（已存在则不覆盖）
+  if [ "$t" = "openresty" ]; then
+    rt_root="$(dirname "$prefix")"
+    for d in luajit lualib site; do
+      if [ -d "$inner/$d" ]; then
+        if [ -d "$rt_root/$d" ]; then
+          info "运行时目录已存在，保留不动: $rt_root/$d"
+        else
+          cp -a "$inner/$d" "$rt_root/" && info "已补齐运行时目录: $rt_root/$d"
+        fi
+      fi
+    done
+  fi
+
+  # 配置校验
+  rt_root="$(dirname "$prefix")"
+  if ! LD_LIBRARY_PATH="${rt_root}/luajit/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$sbin" -t >/tmp/nginx-t.$$ 2>&1; then
+    error "配置校验失败（$sbin -t）："
+    cat /tmp/nginx-t.$$ >&2 || true
+    rm -f /tmp/nginx-t.$$
+    if [ -x "${sbin}.bak.${TS}" ]; then
+      cp -p "${sbin}.bak.${TS}" "$sbin"
+      warn "已自动回滚二进制（配置错误请先修复后再执行）"
+    fi
+    RC=1
+    continue
+  fi
+  rm -f /tmp/nginx-t.$$
+  info "配置校验通过（$sbin -t）"
+
+  # 平滑升级
+  if [ "$NO_RESTART" = 1 ]; then
+    warn "已指定 --no-restart：新二进制已就位，请自行重启/热升级生效"
+    continue
+  fi
+
+  if [ ! -f "$pidp" ]; then
+    info "未检测到运行中的实例（$pidp 不存在），跳过热升级"
+    [ "$state" = "安装" ] && info "首次安装完成，启动命令: $sbin -c ${prefix}/conf/nginx.conf"
+    continue
+  fi
+
+  pid="$(cat "$pidp" 2>/dev/null | tr -d ' \r\n' || true)"
+  if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
+    warn "pid 文件存在但进程无效（$pidp -> ${pid:-空}），跳过热升级"
+    continue
+  fi
+
+  info "检测到运行实例 PID=$pid，执行平滑升级（USR2 → WINCH → QUIT）"
+  kill -USR2 "$pid"
+
+  ok=0
+  for _ in $(seq 1 15); do
+    [ -f "${pidp}.oldbin" ] && { ok=1; break; }
+    sleep 1
+  done
+
+  if [ "$ok" != 1 ]; then
+    error "新 master 未启动成功（未见 ${pidp}.oldbin）"
+    warn  "回滚方法：$sbin.bak.${TS} 覆盖回 $sbin 后执行 $sbin -t && kill -HUP $pid"
+    RC=1
+    continue
+  fi
+
+  sleep 2
+  oldpid="$(cat "${pidp}.oldbin" 2>/dev/null | tr -d ' \r\n' || true)"
+  if [ -n "$oldpid" ] && kill -0 "$oldpid" 2>/dev/null; then
+    kill -WINCH "$oldpid" && info "旧 worker 已优雅退出（WINCH -> $oldpid）"
+    sleep 2
+    kill -QUIT "$oldpid" && info "旧 master 已退出（QUIT -> $oldpid）"
+  fi
+
+  newver="$(installed_ver "$sbin" "$rt_root" || true)"
+  info "平滑升级完成，当前运行版本: ${newver:-未知}"
+done <<<"$TODO"
+
+# ---------- 6. 结果 ----------
+step "6/6 结果"
+if [ "$RC" = 0 ]; then
+  info "全部完成 ✓"
+  printf '  查看版本: %s\n' "$(printf '%s' "$TODO" | head -n1 | cut -d'|' -f6) -v"
+  printf '  回滚方法: 复制同目录下的 nginx.bak.%s 覆盖回原二进制后执行 nginx -t && kill -HUP <pid>\n' "$TS"
+else
+  error "部分操作失败，请查看上方日志"
+fi
+exit "$RC"

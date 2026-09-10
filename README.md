@@ -32,6 +32,7 @@
 
 - 🐳 **Docker 模拟 CentOS 7** 构建环境（`centos:7.6.1810` + EOL 后 vault 源修复）
 - 🧬 **多架构支持** —— 同时构建 **amd64（x86_64）** 与 **arm64（aarch64）** 二进制，适配 x86 与 ARM（鲲鹏/飞腾）服务器
+- ⚡ **离线一键安装/更新** —— `install.sh` 自动识别目录内的包、双重校验架构、比对版本、备份并平滑升级，**全程不联网**
 - 🧩 **参数化构建** —— 构建时传入 `--prefix`、`--conf-path`、版本号（命令行参数或环境变量均可）
 - ☁️ **双云端 CI** —— GitHub Actions + CNB (cnb.cool) 流水线，均使用**原生 ARM 节点**，无需本地 Docker
 - 🏷️ **主线 / 稳定版发布语义** —— 分支推送发布 `latest` 滚动版本；打 `vNginx-*` / `vOpenResty-*` git tag 发布固化稳定版
@@ -46,6 +47,7 @@
 ├── Dockerfile                     # CentOS 7 编译环境（多架构：--build-arg BASE_IMAGE 切换）
 ├── build-nginx.sh                 # 容器内参数化构建脚本（核心，架构无关）
 ├── build.sh                       # 宿主机一键构建入口（本地有 Docker 时）
+├── install.sh                     # 离线一键安装（更新）脚本：识别包 → 校验 → 平滑升级
 ├── .github/workflows/build.yml    # GitHub Actions 流水线（amd64 + arm64 matrix）
 ├── .cnb.yml                       # CNB (cnb.cool) 流水线（amd64 + arm64 并发）
 ├── dist/                          # 构建产物输出目录
@@ -197,8 +199,69 @@ docker run --rm -v "$PWD/dist:/opt/dist" nginx-builder:arm64 \
 - 若 3.5.x 在 CentOS 7 上编译失败，可退回 `3.0.21`（LTS）
 - OpenSSL 3.x 编译需要额外 perl 模块（`IPC::Cmd`、`Time::Piece` 等），Dockerfile 已内置
 
-## 平滑升级流程（线上操作参考）
+## 离线一键安装（更新）
 
+Release 附件中的 **`install.sh`** 是离线一键安装/更新脚本：把脚本与二进制包放在**同一目录**，执行即可自动完成架构校验、版本比对、备份与平滑升级，**全程不联网**。
+
+### 使用步骤
+
+```bash
+# 1. 联网机器下载 Release 附件（按目标服务器架构选择）
+#    nginx-1.30.4-std.tar.gz        / nginx-1.30.4-std-arm64.tar.gz
+#    openresty-1.25.3.2.tar.gz      / openresty-1.25.3.2-arm64.tar.gz
+#    install.sh
+# 2. 拷到目标服务器同一目录（U盘/内网传输均可）
+scp install.sh nginx-1.30.4-std-arm64.tar.gz root@server:/root/pkgs/
+
+# 3. 先预览（不写任何文件，也不需要 root）
+cd /root/pkgs && bash install.sh -l     # 列出识别到的包与架构匹配情况
+cd /root/pkgs && bash install.sh -n     # 预演安装计划
+
+# 4. 执行（-y 跳过确认）
+sudo bash install.sh -y
+```
+
+### 脚本自动完成的事
+
+| 步骤 | 说明 |
+|---|---|
+| 扫描识别 | 扫描当前目录 `*.tar.gz`，解析出**类型 / 版本 / 架构** |
+| 架构校验 | 文件名后缀 **+ 包内 `ARCH.txt`** 双重比对，不匹配直接拒绝（防止 x86 包装到 ARM 机器） |
+| 定位路径 | 从包内 `nginx-V.txt` 解析 `--prefix/--sbin-path/--pid-path`，**与包的编译配置完全一致** |
+| 版本判断 | 与已安装版本比较：新版才更新，同版本/降级默认跳过 |
+| 备份 | 旧二进制备份为 `nginx.bak.<时间戳>` |
+| 配置校验 | 替换后执行 `nginx -t`，失败自动回滚二进制 |
+| 平滑升级 | `USR2 → WINCH → QUIT` 热升级，不中断现有连接 |
+
+### 常用参数
+
+| 参数 | 说明 |
+|---|---|
+| `-l, --list` | 只列出当前目录可用包（免 root） |
+| `-n, --dry-run` | 预演，不执行任何写操作（免 root） |
+| `-y, --yes` | 跳过确认 |
+| `-f, --file <包名>` | 只处理指定包 |
+| `-t, --type nginx\|openresty` | 只处理指定类型 |
+| `-p, --prefix <路径>` | 覆盖包内 prefix |
+| `--force` | 允许同版本重装 / 降级 |
+| `--no-restart` | 只替换二进制，不触发平滑升级 |
+
+### 版本判定规则
+
+| 已安装 | 包内版本 | 行为 |
+|---|---|---|
+| 无 | 任意 | **安装** |
+| 1.30.3 | 1.30.4 | **更新**（平滑升级） |
+| 1.30.4 | 1.30.4 | 跳过（加 `--force` 可重装） |
+| 1.31.0 | 1.30.4 | 跳过（加 `--force` 可降级） |
+
+> - OpenResty 首次安装会一并补齐 `luajit/ lualib/ site/` 运行时目录；已存在则保留不动（升级只替换 `sbin/nginx`）。
+> - 执行安装/更新需要 root（仅 `-l` / `-n` 只读模式可免 root）。
+> - 回滚：脚本输出中会给出备份路径，覆盖回原二进制后 `nginx -t && kill -HUP <pid>` 即可。
+
+## 平滑升级流程（手动操作参考）
+
+> 推荐优先使用上面的 `install.sh` 自动完成；以下为需要手工介入时的参考步骤。
 > 以类型 A（标准 nginx，`--prefix=/etc/nginx`）为例，替换前务必先备份。
 
 ```bash
@@ -293,6 +356,7 @@ A zero-downtime upgrade (`kill -USR2`) requires the new binary to be compiled wi
 
 - 🐳 **Docker-simulated CentOS 7** build environment (`centos:7.6.1810` + EOL vault repo fix)
 - 🧬 **Multi-arch support** — builds both **amd64 (x86_64)** and **arm64 (aarch64)** binaries for x86 and ARM (Kunpeng / Phytium) servers
+- ⚡ **Offline one-command install/update** — `install.sh` auto-detects packages in the current folder, double-checks the architecture, compares versions, backs up and hot-upgrades — **no network required**
 - 🧩 **Parameterized builds** — pass `--prefix`, `--conf-path`, versions at build time (CLI args or env vars)
 - ☁️ **Dual cloud CI** — GitHub Actions + CNB (cnb.cool) pipelines, both on **native ARM runners**, no local Docker needed
 - 🏷️ **Mainline vs Stable release semantics** — `latest` rolling release on branch push; `vNginx-*` / `vOpenResty-*` git tags for fixed stable releases
@@ -307,6 +371,7 @@ A zero-downtime upgrade (`kill -USR2`) requires the new binary to be compiled wi
 ├── Dockerfile                     # CentOS 7 build env (multi-arch via --build-arg BASE_IMAGE)
 ├── build-nginx.sh                 # Parameterized in-container build script (core, arch-agnostic)
 ├── build.sh                       # Local one-shot build entry (if you have Docker)
+├── install.sh                     # Offline one-command install/update: detect → verify → hot upgrade
 ├── .github/workflows/build.yml    # GitHub Actions pipeline (amd64 + arm64 matrix)
 ├── .cnb.yml                       # CNB (cnb.cool) pipeline (amd64 + arm64 concurrent)
 ├── dist/                          # Build output directory
@@ -451,6 +516,56 @@ Trigger via GitHub Actions manual run:
 - FIPS: OpenSSL 3.x uses the provider model (differs from `1.0.2k-fips`); evaluate against compliance requirements.
 - If 3.5.x fails on CentOS 7, fall back to `3.0.21` (LTS).
 - Extra perl modules (`IPC::Cmd`, `Time::Piece`, ...) are required to build OpenSSL 3.x and are already installed in the Dockerfile.
+
+## Offline one-command install (update)
+
+The **`install.sh`** asset shipped with every Release is an offline installer/updater: put the script and the binary packages in the **same directory** and run it — it handles arch verification, version comparison, backup and hot upgrade, **entirely offline**.
+
+### Usage
+
+```bash
+# 1. On a networked machine, download the Release assets matching your server arch:
+#    nginx-1.30.4-std.tar.gz / nginx-1.30.4-std-arm64.tar.gz
+#    openresty-1.25.3.2.tar.gz / openresty-1.25.3.2-arm64.tar.gz
+#    install.sh
+# 2. Copy them to the target server (USB drive / internal network):
+scp install.sh nginx-1.30.4-std-arm64.tar.gz root@server:/root/pkgs/
+
+# 3. Preview (writes nothing, no root needed):
+cd /root/pkgs && bash install.sh -l     # list detected packages
+cd /root/pkgs && bash install.sh -n     # dry-run the plan
+
+# 4. Execute:
+sudo bash install.sh -y
+```
+
+### What the script does
+
+| Step | Description |
+|---|---|
+| Detect | Scans `*.tar.gz` in the current directory; parses type / version / arch |
+| Arch check | Double verification: filename suffix **and** `ARCH.txt` inside the package |
+| Locate paths | Reads `--prefix/--sbin-path/--pid-path` from the packaged `nginx-V.txt` — exactly the build config |
+| Version decision | Newer → update; same/older → skip unless `--force` |
+| Backup | Old binary saved as `nginx.bak.<timestamp>` |
+| Verify | Runs `nginx -t` after swap; auto-rolls back on failure |
+| Hot upgrade | `USR2 → WINCH → QUIT`, zero dropped connections |
+
+### Options
+
+| Option | Description |
+|---|---|
+| `-l, --list` | List detected packages (no root) |
+| `-n, --dry-run` | Preview only (no root, writes nothing) |
+| `-y, --yes` | Skip confirmation |
+| `-f, --file <name>` | Handle a specific package only |
+| `-t, --type nginx\|openresty` | Handle one type only |
+| `-p, --prefix <path>` | Override the packaged prefix |
+| `--force` | Allow reinstall / downgrade |
+| `--no-restart` | Swap the binary only, skip hot upgrade |
+
+> On first install, OpenResty also seeds `luajit/ lualib/ site/`; if they already exist they are left untouched (upgrade only replaces `sbin/nginx`).
+> Running install/update requires root (`-l` / `-n` read-only modes do not).
 
 ## Zero-downtime upgrade (production reference)
 

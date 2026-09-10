@@ -135,9 +135,11 @@
   - name: package
     script: |
       set -e
+      # 一键安装脚本一并放入产物目录，随后作为 Release 附件发布
+      cp install.sh dist/
       cd dist
       for d in */; do tar czf "${d%/}${ARCH_SUFFIX}.tar.gz" "${d%/}"; done
-      ls -lh *.tar.gz
+      ls -lh *.tar.gz install.sh
 
   - name: gen-notes
     script: |
@@ -166,6 +168,8 @@
       attachments:
         # glob 匹配本架构 dist 下的包（文件名已含架构后缀，amd64 无后缀）
         - "./dist/*.tar.gz"
+        # 一键安装脚本（与包放同目录即可离线安装/更新）
+        - "./dist/install.sh"
 
 # ── 稳定版 stages（tag_push 共用，双架构复用） ──────────────────────────────
 .stable-stages: &stable-stages
@@ -230,9 +234,11 @@
   - name: package
     script: |
       set -e
+      # 一键安装脚本一并放入产物目录，随后作为 Release 附件发布
+      cp install.sh dist/
       cd dist
       for d in */; do tar czf "${d%/}${ARCH_SUFFIX}.tar.gz" "${d%/}"; done
-      ls -lh *.tar.gz
+      ls -lh *.tar.gz install.sh
 
   - name: gen-notes
     script: |
@@ -271,6 +277,8 @@
       attachments:
         # glob 匹配实际存在的包（stable 只构建一种 variant，且文件名已含架构后缀）
         - "./dist/*.tar.gz"
+        # 一键安装脚本（与包放同目录即可离线安装/更新）
+        - "./dist/install.sh"
 
 # ── 主线：main / master 分支 push（amd64 + arm64 并发） ────────────────────
 main:

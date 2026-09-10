@@ -170,11 +170,14 @@ jobs:
       - name: 打包二进制
         run: |
           set -e
+          # 一键安装脚本一并放入产物目录，随后作为 Release 附件发布
+          # （脚本与包放在同一目录即可离线安装/更新）
+          cp install.sh dist/
           cd dist
           for d in */; do
             tar czf "${d%/}${ARCH_SUFFIX}.tar.gz" "${d%/}"
           done
-          ls -lh *.tar.gz
+          ls -lh *.tar.gz install.sh
 
       - name: 上传产物（Artifact 补充）
         uses: actions/upload-artifact@v4
@@ -199,6 +202,8 @@ jobs:
 
           publish() {
             local tag="$1" files="$2" title="$3" notes_file="$4" latest_flag="$5"
+            # 一键安装脚本随每个 Release 一并发布（与包放同目录即可离线安装/更新）
+            files="$files install.sh"
             echo ">>> 发布/更新 Release: $tag（附件: $files）"
             if gh release view "$tag" --json id -q .id >/dev/null 2>&1; then
               # 已存在：仅覆盖同名附件，不删除其他架构的附件（避免并发互删）
