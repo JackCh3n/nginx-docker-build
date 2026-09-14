@@ -162,6 +162,17 @@ build_standard() {
   cp "${PREFIX}/sbin/nginx" "${outdir}/nginx"
   # 记录构建架构（x86_64 / aarch64），便于部署前核对产物与目标服务器架构一致
   echo "${ARCH}" > "${outdir}/ARCH.txt"
+  # 附带 make install 生成的默认配置模板与静态页，使离线包等价于完整安装结果
+  # （conf/ 含 mime.types、fastcgi_params 等被 nginx.conf include 的基础文件；
+  #   html/ 含 index.html、50x.html 默认页）——否则仅拷二进制会缺失这些文件
+  for d in conf html; do
+    if [ -d "${PREFIX}/${d}" ]; then
+      cp -a "${PREFIX}/${d}" "${outdir}/${d}"
+      echo ">>> [standard] 已附带 ${d}/: $(ls "${PREFIX}/${d}" | tr '\n' ' ')"
+    else
+      echo ">>> [standard] 警告: ${PREFIX}/${d} 不存在，未附带"
+    fi
+  done
   # 记录编译参数，便于核对与平滑升级
   ( cd /opt/src/nginx-${ver} && ./configure "${COMMON_CONFIGURE[@]}" $OPENSSL_CONFIGURE \
       --prefix="${PREFIX}" --conf-path="${CONF_PATH}" \
@@ -218,6 +229,15 @@ build_openresty() {
   cp /usr/local/openresty/nginx/sbin/nginx "${outdir}/openresty"
   # 记录构建架构（x86_64 / aarch64），便于部署前核对产物与目标服务器架构一致
   echo "${ARCH}" > "${outdir}/ARCH.txt"
+  # 附带 make install 生成的默认配置模板与静态页（mime.types / fastcgi_params / index.html 等）
+  for d in conf html; do
+    if [ -d "/usr/local/openresty/nginx/${d}" ]; then
+      cp -a "/usr/local/openresty/nginx/${d}" "${outdir}/${d}"
+      echo ">>> [openresty] 已附带 ${d}/: $(ls "/usr/local/openresty/nginx/${d}" | tr '\n' ' ')"
+    else
+      echo ">>> [openresty] 警告: /usr/local/openresty/nginx/${d} 不存在，未附带"
+    fi
+  done
   # 拷贝运行时依赖目录：OpenResty 的 nginx 二进制动态链接 libluajit-5.1.so.2，
   # 且 ngx_lua v0.10.16+ 强制要求 lua-resty-core（resty.core）存在。
   # 打包 luajit + lualib + site 构成完整运行环境，解压到 /usr/local/openresty 即完整可用；

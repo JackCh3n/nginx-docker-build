@@ -141,9 +141,9 @@ HINT
 }
 
 # 系统初始化（幂等）：配置目录 / 初始配置 / 全局命令 / systemd 服务
-# setup_system <类型> <prefix> <sbin> <pid_file>
+# setup_system <类型> <prefix> <sbin> <pid_file> [包解压目录]
 setup_system() {
-  local t="$1" prefix="$2" sbin="$3" pidp="$4"
+  local t="$1" prefix="$2" sbin="$3" pidp="$4" inner="${5:-}"
   local conf="${prefix}/conf/nginx.conf"
   local svcname glink desc
   if [ "$t" = "openresty" ]; then
@@ -164,6 +164,32 @@ setup_system() {
     warn "  ! 目录创建失败（请检查权限）: ${prefix}/conf"
   fi
 
+  # 1b) 部署包内自带的官方配置模板与静态页（等价于 make install 的产物）
+  #     conf/ 里的 mime.types、fastcgi_params 等是 nginx.conf 常要 include 的基础文件，
+  #     缺失会导致 "open() .../mime.types failed" 启动失败
+  if [ -n "$inner" ] && [ -d "$inner/conf" ]; then
+    local copied=0 skipped=0 bn
+    for f in "$inner/conf"/*; do
+      [ -f "$f" ] || continue
+      bn="$(basename "$f")"
+      [ "$bn" = "nginx.conf" ] && continue          # nginx.conf 由本脚本生成（含优化项）
+      if [ -e "${prefix}/conf/${bn}" ]; then
+        skipped=$((skipped + 1))                    # 已存在绝不覆盖
+      elif cp -a "$f" "${prefix}/conf/${bn}" 2>/dev/null; then
+        copied=$((copied + 1))
+      fi
+    done
+    info "  ✓ 配置模板: 新增 ${copied} 个，已存在保留 ${skipped} 个（mime.types / fastcgi_params 等）"
+  else
+    warn "  ! 包内未附带 conf/ 模板（旧版本包）；生成的配置将注释掉 mime.types 的 include"
+  fi
+
+  if [ -n "$inner" ] && [ -d "$inner/html" ] && [ ! -d "${prefix}/html" ]; then
+    if cp -a "$inner/html" "${prefix}/html" 2>/dev/null; then
+      info "  ✓ 默认静态页: ${prefix}/html"
+    fi
+  fi
+
   # 2) 初始配置（仅当不存在时生成，绝不覆盖既有配置）
   if [ -f "$conf" ]; then
     info "  ✓ 配置已存在，保留不动: $conf"
@@ -182,6 +208,7 @@ events {
 }
 
 http {
+    __MIME_INCLUDE__
     default_type  application/octet-stream;
 
     log_format  main  '$remote_addr - $remote_user [$time_local] "$request" '
@@ -201,14 +228,23 @@ http {
         listen       80 default_server;
         server_name  _;
         location / {
-            root   /data/www;
+            root   __PREFIX__/html;
             index  index.html index.htm;
         }
     }
 }
 NGINXCONF
   then
-    sed -i "s|__PREFIX__|${prefix}|g" "$conf" 2>/dev/null || true
+    # mime.types 随包附带；若确实不存在则注释掉 include，避免启动即失败
+    if [ -f "${prefix}/conf/mime.types" ]; then
+      mime_line='include       mime.types;'
+    else
+      mime_line='# include mime.types;   # 本机缺少该文件，可自行放置到 conf/ 后取消注释'
+    fi
+    sed -i \
+      -e "s|__PREFIX__|${prefix}|g" \
+      -e "s|__MIME_INCLUDE__|${mime_line}|" \
+      "$conf" 2>/dev/null || true
     info "  ✓ 已生成初始配置: $conf"
     warn "    请按业务需要调整；如为迁移场景，请用原环境配置覆盖该文件"
   else
@@ -541,7 +577,7 @@ if [ "$INIT_ONLY" = 1 ]; then
       warn "跳过 ${t}：目标二进制不存在（$sbin），请先正常安装一次"
       continue
     fi
-    setup_system "$t" "$prefix" "$sbin" "$pidp"
+    setup_system "$t" "$prefix" "$sbin" "$pidp" "$inner"
   done <<<"$PLANS"
   echo
   info "初始化完成。启动方式："
@@ -609,7 +645,7 @@ while IFS='|' read -r t v a f prefix sbin pidp state inner; do
   if [ "$NO_SETUP" = 1 ]; then
     warn "已指定 --no-setup：跳过配置目录/全局命令/systemd 服务初始化"
   else
-    setup_system "$t" "$prefix" "$sbin" "$pidp"
+    setup_system "$t" "$prefix" "$sbin" "$pidp" "$inner"
   fi
 
   # 配置校验
