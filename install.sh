@@ -181,12 +181,66 @@ setup_system() {
     done
     info "  ✓ 配置模板: 新增 ${copied} 个，已存在保留 ${skipped} 个（mime.types / fastcgi_params 等）"
   else
-    warn "  ! 包内未附带 conf/ 模板（旧版本包）；生成的配置将注释掉 mime.types 的 include"
+    warn "  ! 包内未附带 conf/ 模板（旧版本包）；将由脚本生成精简版 mime.types 兜底"
   fi
 
   if [ -n "$inner" ] && [ -d "$inner/html" ] && [ ! -d "${prefix}/html" ]; then
     if cp -a "$inner/html" "${prefix}/html" 2>/dev/null; then
       info "  ✓ 默认静态页: ${prefix}/html"
+    fi
+  fi
+
+  # 1c) mime.types 兜底：包内未附带（旧版本包）时生成精简版，
+  #     避免 nginx.conf 的 "include mime.types;" 因文件缺失而启动失败
+  if [ ! -f "${prefix}/conf/mime.types" ]; then
+    if cat > "${prefix}/conf/mime.types" <<'MIMEEOF'
+types {
+    text/html                             html htm shtml;
+    text/css                              css;
+    text/xml                              xml;
+    text/plain                            txt;
+    application/javascript                js;
+    application/json                      json;
+    application/xml                       xsl;
+    image/gif                             gif;
+    image/jpeg                            jpeg jpg;
+    image/png                             png;
+    image/svg+xml                         svg svgz;
+    image/webp                            webp;
+    image/bmp                             bmp;
+    image/tiff                            tif tiff;
+    image/x-icon                          ico;
+    font/woff                             woff;
+    font/woff2                            woff2;
+    font/ttf                              ttf;
+    font/otf                              otf;
+    application/pdf                       pdf;
+    application/zip                       zip;
+    application/x-rar-compressed          rar;
+    application/x-7z-compressed           7z;
+    application/x-gzip                    gz;
+    application/x-tar                     tar;
+    application/msword                    doc;
+    application/vnd.ms-excel              xls;
+    application/vnd.ms-powerpoint         ppt;
+    application/vnd.openxmlformats-officedocument.wordprocessingml.document   docx;
+    application/vnd.openxmlformats-officedocument.spreadsheetml.sheet         xlsx;
+    application/vnd.openxmlformats-officedocument.presentationml.presentation pptx;
+    application/octet-stream              bin exe dll deb dmg iso img msi rpm;
+    audio/mpeg                            mp3;
+    audio/ogg                             ogg;
+    audio/x-wav                           wav;
+    video/mp4                             mp4;
+    video/mpeg                            mpeg mpg;
+    video/quicktime                       mov;
+    video/x-msvideo                       avi;
+    video/webm                            webm;
+}
+MIMEEOF
+    then
+      info "  ✓ 已生成精简版 mime.types（包内未附带时兜底）"
+    else
+      warn "  ! mime.types 生成失败（请检查权限）: ${prefix}/conf/mime.types"
     fi
   fi
 
