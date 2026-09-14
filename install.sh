@@ -9,6 +9,9 @@
 #   * 智能取路径 —— 从包内 nginx-V.txt 解析 --prefix/--sbin-path/--pid-path，
 #                    自动定位目标安装位置（与包的编译配置完全一致）
 #   * 版本决策 —— 与已安装版本比较：新版才更新；同版本/降级需 --force
+#   * 依赖预检 —— 替换前用 ldd 检查动态库，缺库直接拦截并给出修复建议
+#   * 系统初始化 —— 首次安装自动补齐 conf/logs 目录、初始 nginx.conf、
+#                    全局命令软链接（/usr/sbin/nginx）与 systemd 服务
 #   * 平滑升级 —— 替换二进制后用 USR2 热升级（不中断连接），失败给出回滚步骤
 #   * 自动备份 —— 旧二进制备份为 nginx.bak.<时间戳>
 #
@@ -22,6 +25,8 @@
 #   bash install.sh -p /etc/nginx       # 覆盖包内 prefix
 #   bash install.sh --force             # 同版本重装 / 允许降级
 #   bash install.sh --no-restart        # 只替换二进制，不触发平滑升级
+#   bash install.sh --no-setup          # 跳过系统初始化（不动 conf/软链接/服务）
+#   bash install.sh --init              # 只做系统初始化（配置/全局命令/服务），不动二进制
 #
 # 包来源（Release 附件，与本脚本放在同一目录）：
 #   nginx-<版本>-std[-arm64].tar.gz
@@ -41,6 +46,8 @@ ASSUME_YES=0          # -y
 DRY_RUN=0             # -n
 LIST_ONLY=0           # -l
 NO_RESTART=0          # --no-restart
+NO_SETUP=0            # --no-setup（跳过配置目录/全局命令/systemd 服务初始化）
+INIT_ONLY=0           # --init（只做系统初始化，不修改二进制）
 ALLOW_FORCE=0         # --force（允许同版本重装/降级）
 TMP_DIR=""
 
@@ -118,11 +125,11 @@ dep_hint() {
   case "$1" in
     *libssl.so.10*|*libcrypto.so.10*)
       cat <<'HINT'
-        原因：包内二进制动态链接 CentOS 7 的 OpenSSL 1.0.2（libssl.so.10 / libcrypto.so.10），
-              而本机未提供该库（麒麟 / 统信等系统通常只带 libssl.so.1.1）。
+        原因：包内二进制动态链接 OpenSSL 1.0.2（libssl.so.10 / libcrypto.so.10），
+              而本机未提供该库（麒麟 Kylin V10 / 统信 UOS 等系统默认只带 libssl.so.1.1）。
         可选修复：
-          a) CentOS 7 系：   yum install -y openssl-libs
-          b) 其他国产系统：  yum install -y openssl   或   yum install -y compat-openssl10
+          a) 麒麟 Kylin V10： yum install -y compat-openssl10   （实测可用）
+          b) CentOS 7 系：    yum install -y openssl-libs
           c) 由运维提供 libssl.so.10 / libcrypto.so.10 放入 /usr/lib64/
           d) 改用「静态链接 OpenSSL」的自包含构建包（不依赖目标机 OpenSSL 版本）
 HINT
@@ -131,6 +138,137 @@ HINT
       printf '        请先安装上述缺失的库后重试，或改用自包含构建的包。\n'
       ;;
   esac
+}
+
+# 系统初始化（幂等）：配置目录 / 初始配置 / 全局命令 / systemd 服务
+# setup_system <类型> <prefix> <sbin> <pid_file>
+setup_system() {
+  local t="$1" prefix="$2" sbin="$3" pidp="$4"
+  local conf="${prefix}/conf/nginx.conf"
+  local svcname glink desc
+  if [ "$t" = "openresty" ]; then
+    svcname="openresty"; glink="/usr/local/bin/openresty"
+    desc="OpenResty - dynamic web platform based on nginx + LuaJIT"
+  else
+    svcname="nginx"; glink="/usr/sbin/nginx"
+    desc="nginx - high performance web server"
+  fi
+
+  echo
+  info "系统初始化（如不需要可用 --no-setup 跳过）"
+
+  # 1) 目录
+  if mkdir -p "${prefix}/conf" "${prefix}/logs" "${prefix}/conf/conf.d" 2>/dev/null; then
+    info "  ✓ 目录就绪: ${prefix}/{conf,conf.d,logs}"
+  else
+    warn "  ! 目录创建失败（请检查权限）: ${prefix}/conf"
+  fi
+
+  # 2) 初始配置（仅当不存在时生成，绝不覆盖既有配置）
+  if [ -f "$conf" ]; then
+    info "  ✓ 配置已存在，保留不动: $conf"
+  elif cat > "$conf" <<'NGINXCONF'
+# ============================================================
+# nginx 初始配置（由 install.sh 生成）
+# 请按业务需要调整，或从原环境迁移 nginx.conf 与 conf.d/
+# ============================================================
+worker_processes  auto;
+error_log  __PREFIX__/logs/error.log  warn;
+pid        __PREFIX__/logs/nginx.pid;
+
+events {
+    worker_connections  10240;
+}
+
+http {
+    default_type  application/octet-stream;
+
+    log_format  main  '$remote_addr - $remote_user [$time_local] "$request" '
+                      '$status $body_bytes_sent "$http_referer" '
+                      '"$http_user_agent" "$http_x_forwarded_for"';
+
+    access_log  __PREFIX__/logs/access.log  main;
+
+    sendfile           on;
+    keepalive_timeout  65;
+    client_max_body_size 100m;
+
+    # 站点配置建议放到 conf.d/ 下，再取消下面这行注释
+    # include __PREFIX__/conf/conf.d/*.conf;
+
+    server {
+        listen       80 default_server;
+        server_name  _;
+        location / {
+            root   /data/www;
+            index  index.html index.htm;
+        }
+    }
+}
+NGINXCONF
+  then
+    sed -i "s|__PREFIX__|${prefix}|g" "$conf" 2>/dev/null || true
+    info "  ✓ 已生成初始配置: $conf"
+    warn "    请按业务需要调整；如为迁移场景，请用原环境配置覆盖该文件"
+  else
+    warn "  ! 初始配置生成失败（请检查权限）: $conf"
+  fi
+
+  # 3) 全局命令软链接（不覆盖已存在的真实文件，避免盖掉系统自带 nginx）
+  if [ -L "$glink" ]; then
+    if ln -sfn "$sbin" "$glink" 2>/dev/null; then
+      info "  ✓ 全局命令已更新: $glink -> $sbin"
+    else
+      warn "  ! 全局命令更新失败（请检查权限）: $glink"
+    fi
+  elif [ -e "$glink" ]; then
+    warn "  ! $glink 已存在且不是软链接（可能是系统自带），跳过创建"
+  else
+    if ln -s "$sbin" "$glink" 2>/dev/null; then
+      info "  ✓ 全局命令已创建: $glink -> $sbin"
+    else
+      warn "  ! 全局命令创建失败（请检查权限）: $glink"
+    fi
+  fi
+
+  # 4) systemd 服务（仅当系统使用 systemd 且服务文件不存在时）
+  local unit="/usr/lib/systemd/system/${svcname}.service"
+  if ! command -v systemctl >/dev/null 2>&1 || [ ! -d /run/systemd/system ]; then
+    warn "  ! 未检测到 systemd，跳过服务注册（可手动执行 $sbin 启动）"
+  elif [ -f "$unit" ]; then
+    info "  ✓ 服务已存在，保留不动: $unit"
+    info "    如需生效请执行: systemctl daemon-reload"
+  else
+    # 注意：单元文件里 $MAINPID 需保持字面量，故用单引号参数传给 printf
+    if printf '%s\n' \
+      '[Unit]' \
+      "Description=${desc}" \
+      'Documentation=http://nginx.org/en/docs/' \
+      'After=network-online.target remote-fs.target nss-lookup.target' \
+      'Wants=network-online.target' \
+      '' \
+      '[Service]' \
+      'Type=forking' \
+      "PIDFile=${pidp}" \
+      "ExecStartPre=${sbin} -t -c ${conf}" \
+      "ExecStart=${sbin} -c ${conf}" \
+      'ExecReload=/bin/kill -s HUP $MAINPID' \
+      'ExecStop=/bin/kill -s TERM $MAINPID' \
+      'KillSignal=SIGQUIT' \
+      'TimeoutStopSec=5' \
+      'PrivateTmp=true' \
+      'LimitNOFILE=65535' \
+      '' \
+      '[Install]' \
+      'WantedBy=multi-user.target' \
+      > "$unit" 2>/dev/null; then
+      systemctl daemon-reload >/dev/null 2>&1 || true
+      info "  ✓ systemd 服务已创建: $unit"
+      info "    启用并启动: systemctl enable --now ${svcname}"
+    else
+      warn "  ! 服务文件写入失败（请检查权限）: $unit"
+    fi
+  fi
 }
 
 # 读取已安装二进制版本：installed_ver <bin> [rt_root]
@@ -168,6 +306,8 @@ while [ $# -gt 0 ]; do
     -l|--list)     LIST_ONLY=1; shift ;;
     --force)       ALLOW_FORCE=1; shift ;;
     --no-restart)  NO_RESTART=1; shift ;;
+    --no-setup)    NO_SETUP=1; shift ;;
+    --init)        INIT_ONLY=1; shift ;;
     -h|--help)     usage ;;
     *)             die "未知参数: $1（用 -h 查看帮助）" ;;
   esac
@@ -390,6 +530,25 @@ while IFS='|' read -r t v a f prefix sbin pidp state inner; do
 done <<<"$PLANS"
 TODO="$(printf '%s' "$TODO" | sed '/^$/d')"
 
+# --init：只做系统初始化（配置目录 / 初始配置 / 全局命令 / systemd 服务），不触碰二进制
+# 适用：二进制已就位（或已是最新），仅缺少配置/服务注册的环境
+if [ "$INIT_ONLY" = 1 ]; then
+  step "系统初始化（--init，不修改二进制）"
+  while IFS='|' read -r t v a f prefix sbin pidp state inner; do
+    [ -n "$t" ] || continue
+    if [ ! -x "$sbin" ]; then
+      warn "跳过 ${t}：目标二进制不存在（$sbin），请先正常安装一次"
+      continue
+    fi
+    setup_system "$t" "$prefix" "$sbin" "$pidp"
+  done <<<"$PLANS"
+  echo
+  info "初始化完成。启动方式："
+  info "  systemd:  systemctl enable --now nginx   （OpenResty 为 openresty）"
+  info "  手动:     ${sbin:-/etc/nginx/sbin/nginx} -c <prefix>/conf/nginx.conf"
+  exit 0
+fi
+
 if [ -z "$TODO" ]; then
   if [ "${BLOCK_COUNT:-0}" -gt 0 ]; then
     error "没有可执行的项：${BLOCK_COUNT} 个包因「依赖缺失」被跳过（请先补齐动态库后重试）"
@@ -442,6 +601,14 @@ while IFS='|' read -r t v a f prefix sbin pidp state inner; do
         fi
       fi
     done
+  fi
+
+  # 系统初始化（幂等）：补齐 conf/logs 目录、初始配置、全局命令、systemd 服务
+  # 必须放在 nginx -t 之前：首次安装时正是它生成 conf/nginx.conf，否则 -t 必然失败
+  if [ "$NO_SETUP" = 1 ]; then
+    warn "已指定 --no-setup：跳过配置目录/全局命令/systemd 服务初始化"
+  else
+    setup_system "$t" "$prefix" "$sbin" "$pidp"
   fi
 
   # 配置校验
