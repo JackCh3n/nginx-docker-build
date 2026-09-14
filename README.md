@@ -33,6 +33,7 @@
 - 🐳 **Docker 模拟 CentOS 7** 构建环境（`centos:7.6.1810` + EOL 后 vault 源修复）
 - 🧬 **多架构支持** —— 同时构建 **amd64（x86_64）** 与 **arm64（aarch64）** 二进制，适配 x86 与 ARM（鲲鹏/飞腾）服务器
 - ⚡ **离线一键安装/更新** —— `install.sh` 自动识别目录内的包、双重校验架构、比对版本、备份并平滑升级，**全程不联网**
+- 📦 **离线包等价完整安装** —— 内含二进制 + `conf/`（mime.types、fastcgi_params 等）+ `html/` 静态页；安装时自动初始化配置、全局命令与 systemd 服务，解压即装即用
 - 🧩 **参数化构建** —— 构建时传入 `--prefix`、`--conf-path`、版本号（命令行参数或环境变量均可）
 - ☁️ **双云端 CI** —— GitHub Actions + CNB (cnb.cool) 流水线，均使用**原生 ARM 节点**，无需本地 Docker
 - 🏷️ **主线 / 稳定版发布语义** —— 分支推送发布 `latest` 滚动版本；打 `vNginx-*` / `vOpenResty-*` git tag 发布固化稳定版
@@ -227,11 +228,15 @@ sudo bash install.sh -y
 |---|---|
 | 扫描识别 | 扫描当前目录 `*.tar.gz`，解析出**类型 / 版本 / 架构** |
 | 架构校验 | 文件名后缀 **+ 包内 `ARCH.txt`** 双重比对，不匹配直接拒绝（防止 x86 包装到 ARM 机器） |
+| 依赖预检 | 替换前用 `ldd` 检查动态库，缺库（如麒麟缺 `libssl.so.10`）直接拦截并给出修复建议，**不触碰现网文件** |
 | 定位路径 | 从包内 `nginx-V.txt` 解析 `--prefix/--sbin-path/--pid-path`，**与包的编译配置完全一致** |
 | 版本判断 | 与已安装版本比较：新版才更新，同版本/降级默认跳过 |
 | 备份 | 旧二进制备份为 `nginx.bak.<时间戳>` |
 | 配置校验 | 替换后执行 `nginx -t`，失败自动回滚二进制 |
 | 平滑升级 | `USR2 → WINCH → QUIT` 热升级，不中断现有连接 |
+| **系统初始化** | 首次安装自动补齐 `conf/`（mime.types、fastcgi_params 等）、`html/` 静态页、全局命令软链接、systemd 服务（幂等，已存在绝不覆盖） |
+
+> **离线包内容 = 二进制 + `conf/` + `html/`**，等价于 `make install` 的完整结果——解压安装后即可直接启动，无需再手工补文件。
 
 ### 常用参数
 
@@ -245,6 +250,8 @@ sudo bash install.sh -y
 | `-p, --prefix <路径>` | 覆盖包内 prefix |
 | `--force` | 允许同版本重装 / 降级 |
 | `--no-restart` | 只替换二进制，不触发平滑升级 |
+| `--init` | **只做系统初始化**（配置目录 / 全局命令 / systemd 服务），不改动二进制 |
+| `--no-setup` | 只替换二进制，跳过系统初始化 |
 
 ### 版本判定规则
 
@@ -357,6 +364,7 @@ A zero-downtime upgrade (`kill -USR2`) requires the new binary to be compiled wi
 - 🐳 **Docker-simulated CentOS 7** build environment (`centos:7.6.1810` + EOL vault repo fix)
 - 🧬 **Multi-arch support** — builds both **amd64 (x86_64)** and **arm64 (aarch64)** binaries for x86 and ARM (Kunpeng / Phytium) servers
 - ⚡ **Offline one-command install/update** — `install.sh` auto-detects packages in the current folder, double-checks the architecture, compares versions, backs up and hot-upgrades — **no network required**
+- 📦 **Packages equal a full install** — binary + `conf/` (mime.types, fastcgi_params, ...) + `html/`; installing also auto-initializes config, global command and systemd service
 - 🧩 **Parameterized builds** — pass `--prefix`, `--conf-path`, versions at build time (CLI args or env vars)
 - ☁️ **Dual cloud CI** — GitHub Actions + CNB (cnb.cool) pipelines, both on **native ARM runners**, no local Docker needed
 - 🏷️ **Mainline vs Stable release semantics** — `latest` rolling release on branch push; `vNginx-*` / `vOpenResty-*` git tags for fixed stable releases
@@ -545,11 +553,15 @@ sudo bash install.sh -y
 |---|---|
 | Detect | Scans `*.tar.gz` in the current directory; parses type / version / arch |
 | Arch check | Double verification: filename suffix **and** `ARCH.txt` inside the package |
+| Dependency pre-check | Runs `ldd` before swapping; missing libs (e.g. `libssl.so.10` on Kylin) abort with fix hints — **no live files touched** |
 | Locate paths | Reads `--prefix/--sbin-path/--pid-path` from the packaged `nginx-V.txt` — exactly the build config |
 | Version decision | Newer → update; same/older → skip unless `--force` |
 | Backup | Old binary saved as `nginx.bak.<timestamp>` |
 | Verify | Runs `nginx -t` after swap; auto-rolls back on failure |
 | Hot upgrade | `USR2 → WINCH → QUIT`, zero dropped connections |
+| **System init** | First install auto-deploys `conf/` (mime.types, fastcgi_params...), `html/`, global command symlink and systemd service (idempotent — never overwrites existing files) |
+
+> **Package contents = binary + `conf/` + `html/`**, equivalent to a full `make install` — start it right after install, no manual file hunting.
 
 ### Options
 
@@ -563,6 +575,8 @@ sudo bash install.sh -y
 | `-p, --prefix <path>` | Override the packaged prefix |
 | `--force` | Allow reinstall / downgrade |
 | `--no-restart` | Swap the binary only, skip hot upgrade |
+| `--init` | **System initialization only** (conf dir / global command / systemd service), no binary change |
+| `--no-setup` | Swap binary only, skip system initialization |
 
 > On first install, OpenResty also seeds `luajit/ lualib/ site/`; if they already exist they are left untouched (upgrade only replaces `sbin/nginx`).
 > Running install/update requires root (`-l` / `-n` read-only modes do not).
