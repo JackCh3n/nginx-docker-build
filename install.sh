@@ -173,6 +173,7 @@ setup_system() {
 # 请按业务需要调整，或从原环境迁移 nginx.conf 与 conf.d/
 # ============================================================
 worker_processes  auto;
+worker_rlimit_nofile  65535;      # 避免 worker_connections 超过 nofile 限制的告警
 error_log  __PREFIX__/logs/error.log  warn;
 pid        __PREFIX__/logs/nginx.pid;
 
