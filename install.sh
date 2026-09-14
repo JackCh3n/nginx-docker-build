@@ -103,6 +103,36 @@ extract_arg() {
   grep -oE -- "--$2=[^ ]+" "$1" 2>/dev/null | head -n1 | cut -d= -f2- || true
 }
 
+# 列出二进制缺失的动态库（在替换前预检，避免换上跑不起来的二进制）
+# missing_libs <bin> [runtime_root]
+missing_libs() {
+  local bin="$1" rt="${2:-}" ld=""
+  command -v ldd >/dev/null 2>&1 || return 0
+  [ -n "$rt" ] && [ -d "$rt/luajit/lib" ] && ld="$rt/luajit/lib"
+  LD_LIBRARY_PATH="${ld}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd "$bin" 2>/dev/null \
+    | grep 'not found' | sed 's/^[[:space:]]*//' || true
+}
+
+# 针对缺失库给出修复建议
+dep_hint() {
+  case "$1" in
+    *libssl.so.10*|*libcrypto.so.10*)
+      cat <<'HINT'
+        原因：包内二进制动态链接 CentOS 7 的 OpenSSL 1.0.2（libssl.so.10 / libcrypto.so.10），
+              而本机未提供该库（麒麟 / 统信等系统通常只带 libssl.so.1.1）。
+        可选修复：
+          a) CentOS 7 系：   yum install -y openssl-libs
+          b) 其他国产系统：  yum install -y openssl   或   yum install -y compat-openssl10
+          c) 由运维提供 libssl.so.10 / libcrypto.so.10 放入 /usr/lib64/
+          d) 改用「静态链接 OpenSSL」的自包含构建包（不依赖目标机 OpenSSL 版本）
+HINT
+      ;;
+    *)
+      printf '        请先安装上述缺失的库后重试，或改用自包含构建的包。\n'
+      ;;
+  esac
+}
+
 # 读取已安装二进制版本：installed_ver <bin> [rt_root]
 installed_ver() {
   local bin="$1" rt="${2:-}" out=""
@@ -157,6 +187,20 @@ ARCH="$(detect_arch)"
 
 # ---------- 1. 收集候选包 ----------
 step "1/6 扫描离线包"
+
+# 运行环境信息（便于快速定位依赖不匹配问题）
+OS_NAME="$(cat /etc/redhat-release 2>/dev/null | head -n1 || true)"
+if [ -z "$OS_NAME" ]; then
+  OS_NAME="$(grep -E '^PRETTY_NAME=' /etc/os-release 2>/dev/null | cut -d= -f2- | tr -d '"' || true)"
+fi
+[ -n "$OS_NAME" ] || OS_NAME="unknown"
+OPENSSL_VER="$(openssl version 2>/dev/null || echo '未安装')"
+HAS_SSL10="否"
+if [ -e /usr/lib64/libssl.so.10 ] || [ -e /lib64/libssl.so.10 ]; then HAS_SSL10="是"; fi
+printf '  运行环境: %s\n' "$OS_NAME"
+printf '  架构    : %s | OpenSSL: %s | libssl.so.10: %s\n' "$ARCH" "$OPENSSL_VER" "$HAS_SSL10"
+[ "$HAS_SSL10" = "否" ] && warn "本机无 libssl.so.10：若使用动态链接系统 OpenSSL 的包，将在启动时失败（脚本会在替换前拦截）"
+
 SCAN_DIRS=()
 [ -n "$PKG_DIR" ] && SCAN_DIRS+=("$PKG_DIR")
 SCAN_DIRS+=("$WORK_DIR")
@@ -265,6 +309,16 @@ while IFS='|' read -r t v a f; do
     warn "  包内无 ARCH.txt，跳过架构二次校验"
   fi
 
+  # 动态库依赖预检（对包内二进制检查，不触碰现网任何文件）
+  dep_miss="$(missing_libs "$inner/nginx" "$inner")"
+  if [ -n "$dep_miss" ]; then
+    warn "  依赖预检发现缺失动态库（装上也无法启动）："
+    printf '%s\n' "$dep_miss" | sed 's/^/      /' >&2
+    dep_hint "$dep_miss"
+  else
+    info "  ✓ 依赖预检通过（动态库齐全）"
+  fi
+
   # 从 nginx-V.txt 解析安装路径
   vfile="$inner/nginx-V.txt"
   prefix="$(extract_arg "$vfile" prefix || true)"
@@ -280,7 +334,9 @@ while IFS='|' read -r t v a f; do
   rt_root="$(dirname "$prefix")"
   cur="$(installed_ver "$sbin" "$rt_root" || true)"
 
-  if [ -z "$cur" ]; then
+  if [ -n "$dep_miss" ]; then
+    state="依赖缺失"
+  elif [ -z "$cur" ]; then
     state="安装"
   elif version_gt "$v" "$cur"; then
     state="更新"
@@ -301,9 +357,15 @@ PLANS="$(printf '%s' "$PLANS" | sed '/^$/d')"
 # ---------- 4. 决策 ----------
 step "4/6 安装计划"
 TODO=""
+BLOCK_COUNT=0
 while IFS='|' read -r t v a f prefix sbin pidp state inner; do
   [ -n "$t" ] || continue
   case "$state" in
+    依赖缺失)
+      error "  ✗ ${t} ${v}：本机缺少运行所需动态库，已跳过（未改动任何现有文件）"
+      printf '        修复建议见上方「依赖预检」输出。\n' >&2
+      BLOCK_COUNT=$((BLOCK_COUNT + 1))
+      ;;
     安装|更新)
       printf '  ✓ %-10s %s -> %s（%s）\n' "$t" "$v" "$sbin" "$state"
       TODO="${TODO}${t}|${v}|${a}|${f}|${prefix}|${sbin}|${pidp}|${state}|${inner}"$'\n'
@@ -329,6 +391,10 @@ done <<<"$PLANS"
 TODO="$(printf '%s' "$TODO" | sed '/^$/d')"
 
 if [ -z "$TODO" ]; then
+  if [ "${BLOCK_COUNT:-0}" -gt 0 ]; then
+    error "没有可执行的项：${BLOCK_COUNT} 个包因「依赖缺失」被跳过（请先补齐动态库后重试）"
+    exit 1
+  fi
   info "无需任何操作（所有包均为已安装版本）"
   exit 0
 fi

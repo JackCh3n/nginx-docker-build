@@ -38,10 +38,13 @@ NGINX_VERSION="${NGINX_VERSION:-1.30.4}"
 # 若想用新版 OpenResty（1.29+/1.31+，其 lua 模块引用 OpenSSL 1.1+ 新函数），
 # 必须配合 --openssl-version 静态编入 OpenSSL 1.1.1+/3.x，详见 --openssl-version 说明。
 OPENRESTY_VERSION="${OPENRESTY_VERSION:-1.25.3.2}"
-# OpenSSL 版本：留空则使用 CentOS 7 系统 openssl（动态链接 libssl.so.10）；
-# 指定版本号（如 3.5.7）则下载 openssl 源码，configure 时 --with-openssl 静态编入二进制。
-# 注意：OpenSSL 3.x 默认 security level 2（禁 TLS1.0/1.1/弱算法），上线前需评估客户端兼容性；
-#       且 OpenSSL 3.5 官方不再测试 RHEL7(glibc 2.17/gcc 4.8.5)，若编译失败可退回 3.0.x LTS。
+# OpenSSL 版本：留空则使用 CentOS 7 系统 openssl（**动态链接 libssl.so.10**，
+# 要求目标机也有该库；若目标机是麒麟/统信等仅有 libssl.so.1.1 的系统，会启动失败）；
+# 指定版本号则下载源码静态编入二进制（**自包含，不依赖目标机 OpenSSL**）：
+#   1.0.2u -> 与 CentOS 7 系统版本一致，TLS 兼容性最好（推荐给缺 libssl.so.10 的老环境）
+#   3.5.7  -> 最新 LTS，安全性最好；但默认 security level 2 会禁用 TLS1.0/1.1 与弱算法，
+#             上线前需评估老旧客户端兼容性；3.5 官方不再测 RHEL7(glibc 2.17/gcc 4.8.5)，
+#             若编译失败可退回 3.0.x LTS
 OPENSSL_VERSION="${OPENSSL_VERSION:-}"
 OUTPUT="${OUTPUT_DIR:-/opt/dist}"
 # bash 4.2 (CentOS 7) 在 set -u 下，${VAR:-$(cmd)} 形式的"默认值+命令替换"会误报
@@ -96,12 +99,20 @@ cd /opt/src
 OPENSSL_CONFIGURE=""
 if [ -n "$OPENSSL_VERSION" ]; then
   echo ">>> 下载 OpenSSL ${OPENSSL_VERSION} 源码（静态编入）"
+  # 下载源按版本差异尝试多条路径：
+  #   - 3.x / 1.1.1 在 source/ 根目录
+  #   - 1.0.2 系列仅在 source/old/1.0.2/ 下
+  #   - GitHub release tag 格式不一：openssl-3.5.7 / OpenSSL_1_0_2u
+  OSSL_MM="$(printf '%s' "$OPENSSL_VERSION" | cut -d. -f1,2)"
+  OSSL_TAG_UNDERSCORE="OpenSSL_$(printf '%s' "$OPENSSL_VERSION" | tr . _)"
   wget -q "https://www.openssl.org/source/openssl-${OPENSSL_VERSION}.tar.gz" \
+    || wget -q "https://www.openssl.org/source/old/${OSSL_MM}/openssl-${OPENSSL_VERSION}.tar.gz" \
+    || wget -q "https://github.com/openssl/openssl/releases/download/${OSSL_TAG_UNDERSCORE}/openssl-${OPENSSL_VERSION}.tar.gz" \
     || wget -q "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz" \
-    || { echo "[ERROR] OpenSSL ${OPENSSL_VERSION} 下载失败"; exit 1; }
+    || { echo "[ERROR] OpenSSL ${OPENSSL_VERSION} 下载失败（已尝试 source/、source/old/、GitHub 两种 tag）"; exit 1; }
   tar xzf "openssl-${OPENSSL_VERSION}.tar.gz"
   OPENSSL_CONFIGURE="--with-openssl=/opt/src/openssl-${OPENSSL_VERSION}"
-  echo ">>> OpenSSL 源码就绪"
+  echo ">>> OpenSSL 源码就绪（将静态编入二进制，产物不依赖目标机 libssl）"
 fi
 
 # ---------- 通用编译参数 ----------
