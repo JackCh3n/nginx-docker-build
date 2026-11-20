@@ -171,43 +171,6 @@
         # 一键安装脚本（与包放同目录即可离线安装/更新）
         - "./dist/install.sh"
 
-  # ⚠️ 临时 stage：补传 vNginx-1.30.7 Release 缺失的 amd64 附件
-  # 背景：tag_push 时 amd64 流水线的 upload-attachments 阶段 0s 空跑（并发竞态偶发），
-  #      Release 缺 nginx-1.30.7-std.tar.gz；tag 已关联 Release 无法删除重推，故借主线流水线补传。
-  #      文件从本仓库 latest Release 下载（内容与本地 dist 产物一致），上传 API 幂等（overwrite）。
-  #      确认附件补齐后应立即移除本 stage。
-  - name: fix-vnginx-1307-amd64
-    script: |
-      set -e
-      if [ "${ARCH_SUFFIX}" != "" ] || [ ! -s dist/nginx-1.30.7-std.tar.gz ]; then
-        echo ">>> 非本次目标（arm64 或文件缺失），跳过"
-        exit 0
-      fi
-      RID="2123833812702760960"   # vNginx-1.30.7 的 release id（GET /-/releases 可查证）
-      F="dist/nginx-1.30.7-std.tar.gz"
-      SIZE=$(wc -c < "$F")
-      echo ">>> 补传 $F（$SIZE B）到 Release vNginx-1.30.7"
-      RES=$(curl -s -X POST \
-        -H "Authorization: Bearer ${CNB_TOKEN}" \
-        -H "Content-Type: application/json" \
-        -H "Accept: application/vnd.cnb.api+json" \
-        "https://api.cnb.cool/${CNB_REPO_SLUG}/-/releases/${RID}/asset-upload-url" \
-        -d "{\"asset_name\":\"nginx-1.30.7-std.tar.gz\",\"size\":${SIZE},\"overwrite\":true}")
-      UPLOAD_URL=$(printf '%s' "$RES" | sed -n 's/.*"upload_url":"\([^"]*\)".*/\1/p')
-      VERIFY_URL=$(printf '%s' "$RES" | sed -n 's/.*"verify_url":"\([^"]*\)".*/\1/p')
-      [ -n "$UPLOAD_URL" ] && [ -n "$VERIFY_URL" ] || { echo "!!! 获取上传地址失败: $RES"; exit 1; }
-      HTTP=$(curl -s -o /dev/null -w "%{http_code}" -X PUT \
-        -H "Content-Type: application/octet-stream" --data-binary @"$F" "$UPLOAD_URL")
-      echo ">>> PUT 上传 HTTP ${HTTP}"
-      case "$HTTP" in 200|201) ;; *) exit 1 ;; esac
-      case "$VERIFY_URL" in http*) ;; *) VERIFY_URL="https://api.cnb.cool${VERIFY_URL}" ;; esac
-      HTTP2=$(curl -s -o /dev/null -w "%{http_code}" -X POST \
-        -H "Authorization: Bearer ${CNB_TOKEN}" \
-        -H "Accept: application/vnd.cnb.api+json" "$VERIFY_URL")
-      echo ">>> 上传确认 HTTP ${HTTP2}"
-      case "$HTTP2" in 200|201) ;; *) exit 1 ;; esac
-      echo ">>> 修复完成"
-
 # ── 稳定版 stages（tag_push 共用，双架构复用） ──────────────────────────────
 .stable-stages: &stable-stages
   - name: resolve-tag
