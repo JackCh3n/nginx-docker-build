@@ -7,7 +7,7 @@
 #   ./build.sh image                                     # 只构建镜像
 #   ./build.sh standard /etc/nginx /etc/nginx/conf/nginx.conf
 #   ./build.sh openresty
-#   ./build.sh standard /usr/local/nginx /usr/local/nginx/conf/nginx.conf 1.30.4
+#   ./build.sh standard /usr/local/nginx /usr/local/nginx/conf/nginx.conf 1.30.7
 #
 # 多架构（环境变量 ARCH，默认 amd64）：
 #   ARCH=arm64 ./build.sh standard                       # 构建 arm64（需 arm64 机器或 QEMU 环境）
@@ -50,7 +50,7 @@ case "${1:-image}" in
     build_image
     PREFIX="${2:-/etc/nginx}"
     CONF="${3:-${PREFIX}/conf/nginx.conf}"
-    VER="${4:-1.30.4}"
+    VER="${4:-1.30.7}"
     echo ">>> 构建标准 nginx ${VER} (prefix=${PREFIX}, conf=${CONF}, arch=${ARCH})"
     docker run --rm -v "${DIST_DIR}:/opt/dist" "$IMAGE" \
       --variant standard --prefix "$PREFIX" --conf-path "$CONF" --nginx-version "$VER"

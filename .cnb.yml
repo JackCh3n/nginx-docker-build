@@ -3,8 +3,8 @@
 #
 # 版本语义（主线 vs 稳定版）：
 #   - 主线版本：main / master 分支 push 自动构建默认两套
-#     （nginx 1.30.4 + OpenResty 1.25.3.2），发布到固定 Release 标签 `latest`
-#   - 稳定版本：打 git tag（vNginx-1.30.4 / vOpenResty-1.25.3.2）触发 tag_push，
+#     （nginx 1.30.7 + OpenResty 1.25.3.2），发布到固定 Release 标签 `latest`
+#   - 稳定版本：打 git tag（vNginx-1.30.7 / vOpenResty-1.25.3.2）触发 tag_push，
 #     从 tag 名解析出要构建的版本，只构建对应那一套，发布到同名 tag（固化）
 #
 # 多架构（amd64 + arm64）：
@@ -107,7 +107,7 @@
         --variant standard \
         --prefix /etc/nginx \
         --conf-path /etc/nginx/conf/nginx.conf \
-        --nginx-version 1.30.4 \
+        --nginx-version 1.30.7 \
         --output "$PWD/dist"
 
   - name: build-openresty
@@ -152,7 +152,7 @@
         '' \
         '| Type | Version | amd64 asset | arm64 asset |' \
         '|------|---------|-------------|------------|' \
-        '| Standard nginx | 1.30.4 | nginx-1.30.4-std.tar.gz | nginx-1.30.4-std-arm64.tar.gz |' \
+        '| Standard nginx | 1.30.7 | nginx-1.30.7-std.tar.gz | nginx-1.30.7-std-arm64.tar.gz |' \
         '| OpenResty | 1.25.3.2 | openresty-1.25.3.2.tar.gz | openresty-1.25.3.2-arm64.tar.gz |' \
         '' \
         'Build env: CentOS 7.6.1810 (amd64) / CentOS 7.9.2009 (arm64), glibc 2.17 / gcc 4.8.5 / OpenSSL 1.0.2k-fips' \

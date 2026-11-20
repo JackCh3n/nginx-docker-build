@@ -77,7 +77,7 @@ docker run --rm -v "$PWD/dist:/opt/dist" nginx-builder:centos7.6 \
   --variant standard \
   --prefix /etc/nginx \
   --conf-path /etc/nginx/conf/nginx.conf \
-  --nginx-version 1.30.4
+  --nginx-version 1.30.7
 
 # 2b. 构建 OpenResty（类型 B）
 docker run --rm -v "$PWD/dist:/opt/dist" nginx-builder:centos7.6 \
@@ -98,7 +98,7 @@ docker run --rm -v "$PWD/dist:/opt/dist" \
 | `--variant` | `NGINX_VARIANT` | `standard` | `standard` \| `openresty` |
 | `--prefix` | `NGINX_PREFIX` | `/etc/nginx` | nginx 安装前缀（仅 standard） |
 | `--conf-path` | `NGINX_CONF_PATH` | `$prefix/conf/nginx.conf` | 配置文件路径（仅 standard） |
-| `--nginx-version` | `NGINX_VERSION` | `1.30.4` | nginx 版本号 |
+| `--nginx-version` | `NGINX_VERSION` | `1.30.7` | nginx 版本号 |
 | `--openresty-version` | `OPENRESTY_VERSION` | `1.25.3.2` | OpenResty 版本号 |
 | `--openssl-version` | `OPENSSL_VERSION` | （空） | 静态编入该 OpenSSL 源码（如 `3.5.7`） |
 | `--output` | `OUTPUT_DIR` | `/opt/dist` | 产物输出目录 |
@@ -116,14 +116,14 @@ docker run --rm -v "$PWD/dist:/opt/dist" \
 | GitHub 手动触发 | 任意版本 | 按输入版本构建 | `vNginx-{v}` / `vOpenResty-{v}` |
 
 ```bash
-# 发布稳定版 nginx 1.30.4
-git tag vNginx-1.30.4 && git push --tags
+# 发布稳定版 nginx 1.30.7
+git tag vNginx-1.30.7 && git push --tags
 
 # 发布稳定版 OpenResty 1.25.3.2
 git tag vOpenResty-1.25.3.2 && git push --tags
 
 # 更新稳定版（同版本重打 tag，覆盖文件）
-git tag -f vNginx-1.30.4 && git push --force --tags
+git tag -f vNginx-1.30.7 && git push --force --tags
 ```
 
 **CNB 平台更新规则**：CNB 侧采用**容器内 curl 幂等创建** Release（已存在则跳过创建，仅更新附件），
@@ -151,19 +151,19 @@ git tag -f vNginx-1.30.4 && git push --force --tags
 
 | 架构 | 标准 nginx | OpenResty |
 |---|---|---|
-| amd64 | `nginx-1.30.4-std.tar.gz` | `openresty-1.25.3.2.tar.gz` |
-| arm64 | `nginx-1.30.4-std-arm64.tar.gz` | `openresty-1.25.3.2-arm64.tar.gz` |
+| amd64 | `nginx-1.30.7-std.tar.gz` | `openresty-1.25.3.2.tar.gz` |
+| arm64 | `nginx-1.30.7-std-arm64.tar.gz` | `openresty-1.25.3.2-arm64.tar.gz` |
 
 - amd64 产物名**不带后缀**（向后兼容既有部署脚本）
-- tar 包**内部目录名不含架构后缀**（如 `nginx-1.30.4-std/`），便于沿用同一套部署命令
+- tar 包**内部目录名不含架构后缀**（如 `nginx-1.30.7-std/`），便于沿用同一套部署命令
 - 包内新增 `ARCH.txt`，内容为 `x86_64` 或 `aarch64`，部署前可核对架构
 
 ### 部署前核对架构
 
 ```bash
-tar xzf nginx-1.30.4-std-arm64.tar.gz
-cat nginx-1.30.4-std/ARCH.txt     # 期望 aarch64
-file nginx-1.30.4-std/nginx       # 期望包含 "ARM aarch64"
+tar xzf nginx-1.30.7-std-arm64.tar.gz
+cat nginx-1.30.7-std/ARCH.txt     # 期望 aarch64
+file nginx-1.30.7-std/nginx       # 期望包含 "ARM aarch64"
 uname -m                          # 目标服务器架构，需与 ARCH.txt 一致
 ```
 
@@ -176,7 +176,7 @@ docker run --rm -v "$PWD/dist:/opt/dist" nginx-builder:arm64 \
   --variant standard \
   --prefix /etc/nginx \
   --conf-path /etc/nginx/conf/nginx.conf \
-  --nginx-version 1.30.4
+  --nginx-version 1.30.7
 ```
 
 ## OpenSSL 高版本方案（构建新版 OpenResty）
@@ -208,11 +208,11 @@ Release 附件中的 **`install.sh`** 是离线一键安装/更新脚本：把�
 
 ```bash
 # 1. 联网机器下载 Release 附件（按目标服务器架构选择）
-#    nginx-1.30.4-std.tar.gz        / nginx-1.30.4-std-arm64.tar.gz
+#    nginx-1.30.7-std.tar.gz        / nginx-1.30.7-std-arm64.tar.gz
 #    openresty-1.25.3.2.tar.gz      / openresty-1.25.3.2-arm64.tar.gz
 #    install.sh
 # 2. 拷到目标服务器同一目录（U盘/内网传输均可）
-scp install.sh nginx-1.30.4-std-arm64.tar.gz root@server:/root/pkgs/
+scp install.sh nginx-1.30.7-std-arm64.tar.gz root@server:/root/pkgs/
 
 # 3. 先预览（不写任何文件，也不需要 root）
 cd /root/pkgs && bash install.sh -l     # 列出识别到的包与架构匹配情况
@@ -258,9 +258,9 @@ sudo bash install.sh -y
 | 已安装 | 包内版本 | 行为 |
 |---|---|---|
 | 无 | 任意 | **安装** |
-| 1.30.3 | 1.30.4 | **更新**（平滑升级） |
-| 1.30.4 | 1.30.4 | 跳过（加 `--force` 可重装） |
-| 1.31.0 | 1.30.4 | 跳过（加 `--force` 可降级） |
+| 1.30.6 | 1.30.7 | **更新**（平滑升级） |
+| 1.30.7 | 1.30.7 | 跳过（加 `--force` 可重装） |
+| 1.31.9 | 1.30.7 | 跳过（加 `--force` 可降级） |
 
 > - OpenResty 首次安装会一并补齐 `luajit/ lualib/ site/` 运行时目录；已存在则保留不动（升级只替换 `sbin/nginx`）。
 > - 执行安装/更新需要 root（仅 `-l` / `-n` 只读模式可免 root）。
@@ -276,7 +276,7 @@ sudo bash install.sh -y
 cp /etc/nginx/sbin/nginx /etc/nginx/sbin/nginx.bak.$(date +%Y%m%d)
 
 # 2. 放入新二进制
-cp dist/nginx-1.30.4-std/nginx /etc/nginx/sbin/nginx.new
+cp dist/nginx-1.30.7-std/nginx /etc/nginx/sbin/nginx.new
 
 # 3. 用新二进制校验配置（路径必须与本机一致）
 /etc/nginx/sbin/nginx.new -t
@@ -319,7 +319,7 @@ mv /etc/nginx/sbin/nginx.bak.20260701 /etc/nginx/sbin/nginx
 在真实 CentOS 7.9 x86_64 服务器上验证：
 
 ```
-[1] 标准 nginx -V  ->  nginx/1.30.4, gcc 4.8.5 (Red Hat 4.8.5-44), OpenSSL 1.0.2k-fips
+[1] 标准 nginx -V  ->  nginx/1.30.7, gcc 4.8.5 (Red Hat 4.8.5-44), OpenSSL 1.0.2k-fips
 [2] OpenResty -V   ->  openresty/1.25.3.2, gcc 4.8.5, OpenSSL 1.0.2k-fips
 [3] 标准 nginx -t  ->  /etc/nginx/conf/nginx.conf ... successful
 [4] OpenResty -t   ->  /usr/local/openresty/nginx/conf/nginx.conf ... successful
@@ -408,7 +408,7 @@ docker run --rm -v "$PWD/dist:/opt/dist" nginx-builder:centos7.6 \
   --variant standard \
   --prefix /etc/nginx \
   --conf-path /etc/nginx/conf/nginx.conf \
-  --nginx-version 1.30.4
+  --nginx-version 1.30.7
 
 # 2b. Build OpenResty (Type B)
 docker run --rm -v "$PWD/dist:/opt/dist" nginx-builder:centos7.6 \
@@ -429,7 +429,7 @@ docker run --rm -v "$PWD/dist:/opt/dist" \
 | `--variant` | `NGINX_VARIANT` | `standard` | `standard` \| `openresty` |
 | `--prefix` | `NGINX_PREFIX` | `/etc/nginx` | nginx install prefix (standard only) |
 | `--conf-path` | `NGINX_CONF_PATH` | `$prefix/conf/nginx.conf` | config file path (standard only) |
-| `--nginx-version` | `NGINX_VERSION` | `1.30.4` | nginx version |
+| `--nginx-version` | `NGINX_VERSION` | `1.30.7` | nginx version |
 | `--openresty-version` | `OPENRESTY_VERSION` | `1.25.3.2` | OpenResty version |
 | `--openssl-version` | `OPENSSL_VERSION` | *(empty)* | static-link this OpenSSL source (e.g. `3.5.7`) |
 | `--output` | `OUTPUT_DIR` | `/opt/dist` | artifact output dir |
@@ -445,14 +445,14 @@ docker run --rm -v "$PWD/dist:/opt/dist" \
 | GitHub manual dispatch | any | per input | `vNginx-{v}` / `vOpenResty-{v}` |
 
 ```bash
-# Publish a stable nginx 1.30.4
-git tag vNginx-1.30.4 && git push --tags
+# Publish a stable nginx 1.30.7
+git tag vNginx-1.30.7 && git push --tags
 
 # Publish a stable OpenResty 1.25.3.2
 git tag vOpenResty-1.25.3.2 && git push --tags
 
 # Update a stable release (same version, overwrite files)
-git tag -f vNginx-1.30.4 && git push --force --tags
+git tag -f vNginx-1.30.7 && git push --force --tags
 ```
 
 Stable-release assets can be re-uploaded on re-tag (both GitHub and CNB use idempotent publish: existing release is reused and assets are overwritten).
@@ -476,19 +476,19 @@ Produces **x86_64 (amd64)** and **aarch64 (arm64)** binaries in one run, for zer
 
 | Arch | Standard nginx | OpenResty |
 |---|---|---|
-| amd64 | `nginx-1.30.4-std.tar.gz` | `openresty-1.25.3.2.tar.gz` |
-| arm64 | `nginx-1.30.4-std-arm64.tar.gz` | `openresty-1.25.3.2-arm64.tar.gz` |
+| amd64 | `nginx-1.30.7-std.tar.gz` | `openresty-1.25.3.2.tar.gz` |
+| arm64 | `nginx-1.30.7-std-arm64.tar.gz` | `openresty-1.25.3.2-arm64.tar.gz` |
 
 - amd64 assets keep their original names (backward compatible with existing deploy scripts)
-- The **directory inside the tarball has no arch suffix** (e.g. `nginx-1.30.4-std/`), so the same deploy commands apply
+- The **directory inside the tarball has no arch suffix** (e.g. `nginx-1.30.7-std/`), so the same deploy commands apply
 - Each package contains `ARCH.txt` (`x86_64` or `aarch64`) for pre-deploy verification
 
 ### Verify architecture before deploying
 
 ```bash
-tar xzf nginx-1.30.4-std-arm64.tar.gz
-cat nginx-1.30.4-std/ARCH.txt     # expect aarch64
-file nginx-1.30.4-std/nginx       # expect "ARM aarch64"
+tar xzf nginx-1.30.7-std-arm64.tar.gz
+cat nginx-1.30.7-std/ARCH.txt     # expect aarch64
+file nginx-1.30.7-std/nginx       # expect "ARM aarch64"
 uname -m                          # target server arch must match ARCH.txt
 ```
 
@@ -501,7 +501,7 @@ docker run --rm -v "$PWD/dist:/opt/dist" nginx-builder:arm64 \
   --variant standard \
   --prefix /etc/nginx \
   --conf-path /etc/nginx/conf/nginx.conf \
-  --nginx-version 1.30.4
+  --nginx-version 1.30.7
 ```
 
 ## OpenSSL 3.x for modern OpenResty
@@ -533,11 +533,11 @@ The **`install.sh`** asset shipped with every Release is an offline installer/up
 
 ```bash
 # 1. On a networked machine, download the Release assets matching your server arch:
-#    nginx-1.30.4-std.tar.gz / nginx-1.30.4-std-arm64.tar.gz
+#    nginx-1.30.7-std.tar.gz / nginx-1.30.7-std-arm64.tar.gz
 #    openresty-1.25.3.2.tar.gz / openresty-1.25.3.2-arm64.tar.gz
 #    install.sh
 # 2. Copy them to the target server (USB drive / internal network):
-scp install.sh nginx-1.30.4-std-arm64.tar.gz root@server:/root/pkgs/
+scp install.sh nginx-1.30.7-std-arm64.tar.gz root@server:/root/pkgs/
 
 # 3. Preview (writes nothing, no root needed):
 cd /root/pkgs && bash install.sh -l     # list detected packages
@@ -590,7 +590,7 @@ sudo bash install.sh -y
 cp /etc/nginx/sbin/nginx /etc/nginx/sbin/nginx.bak.$(date +%Y%m%d)
 
 # 2. Install the new binary
-cp dist/nginx-1.30.4-std/nginx /etc/nginx/sbin/nginx.new
+cp dist/nginx-1.30.7-std/nginx /etc/nginx/sbin/nginx.new
 
 # 3. Validate config with the new binary (path must match this machine)
 /etc/nginx/sbin/nginx.new -t
@@ -630,7 +630,7 @@ mv /etc/nginx/sbin/nginx.bak.20260701 /etc/nginx/sbin/nginx
 Tested on a real CentOS 7.9 x86_64 server:
 
 ```
-[1] standard nginx -V  ->  nginx/1.30.4, gcc 4.8.5 (Red Hat 4.8.5-44), OpenSSL 1.0.2k-fips
+[1] standard nginx -V  ->  nginx/1.30.7, gcc 4.8.5 (Red Hat 4.8.5-44), OpenSSL 1.0.2k-fips
 [2] OpenResty -V       ->  openresty/1.25.3.2, gcc 4.8.5, OpenSSL 1.0.2k-fips
 [3] standard nginx -t  ->  /etc/nginx/conf/nginx.conf ... successful
 [4] OpenResty -t       ->  /usr/local/openresty/nginx/conf/nginx.conf ... successful

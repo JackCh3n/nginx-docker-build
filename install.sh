@@ -20,7 +20,7 @@
 #   bash install.sh -y                  # 跳过确认，直接执行
 #   bash install.sh -n                  # 预演（dry-run，不写任何文件）
 #   bash install.sh -l                  # 只列出当前目录可用包
-#   bash install.sh -f nginx-1.30.4-std.tar.gz    # 只处理指定包
+#   bash install.sh -f nginx-1.30.7-std.tar.gz    # 只处理指定包
 #   bash install.sh -t openresty        # 只处理指定类型（nginx / openresty）
 #   bash install.sh -p /etc/nginx       # 覆盖包内 prefix
 #   bash install.sh --force             # 同版本重装 / 允许降级
@@ -371,7 +371,7 @@ installed_ver() {
   else
     out="$("$bin" -v 2>&1 || true)"
   fi
-  # 形如 "nginx version: nginx/1.30.4" 或 "nginx version: openresty/1.25.3.2"
+  # 形如 "nginx version: nginx/1.30.7" 或 "nginx version: openresty/1.25.3.2"
   printf '%s\n' "$out" | sed -n 's|.*/\([0-9][0-9.]*\).*|\1|p' | head -n1
 }
 
@@ -458,7 +458,7 @@ if [ -z "$CANDIDATES" ]; then
   [ "$ARCH" = "aarch64" ] && suffix="-arm64"
   error "当前目录未找到可识别的离线包"
   info  "请把 Release 附件与本脚本放在同一目录，例如（本机架构 ${ARCH}）："
-  info  "    nginx-1.30.4-std${suffix}.tar.gz"
+  info  "    nginx-1.30.7-std${suffix}.tar.gz"
   info  "    openresty-1.25.3.2${suffix}.tar.gz"
   exit 1
 fi
