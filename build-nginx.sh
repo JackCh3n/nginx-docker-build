@@ -7,7 +7,7 @@
 #   docker run --rm -v /opt/nginx-dist:/opt/dist nginx-builder:7.6 \
 #     --variant standard --prefix /etc/nginx \
 #     --conf-path /etc/nginx/conf/nginx.conf \
-#     --nginx-version 1.30.7
+#     --nginx-version 1.30.8
 #
 #   docker run --rm -v /opt/nginx-dist:/opt/dist nginx-builder:7.6 \
 #     --variant openresty --openresty-version 1.31.1.1 --openssl-version 3.5.7
@@ -21,7 +21,7 @@
 #   --variant            standard | openresty   (默认 standard)
 #   --prefix             nginx --prefix          (标准 nginx，默认 /etc/nginx)
 #   --conf-path          配置文件路径            (标准 nginx，默认 $prefix/conf/nginx.conf)
-#   --nginx-version      nginx 版本号            (默认 1.30.7)
+#   --nginx-version      nginx 版本号            (默认 1.30.8)
 #   --openresty-version  OpenResty 版本号        (默认 1.25.3.2)
 #   --openssl-version    OpenSSL 版本号          (默认空=用系统 openssl；设置则下载源码静态编入)
 #   --output             产物输出目录            (默认 /opt/dist)
@@ -33,7 +33,7 @@ set -euo pipefail
 VARIANT="${NGINX_VARIANT:-standard}"
 PREFIX="${NGINX_PREFIX:-/etc/nginx}"
 CONF_PATH="${NGINX_CONF_PATH:-}"
-NGINX_VERSION="${NGINX_VERSION:-1.30.7}"
+NGINX_VERSION="${NGINX_VERSION:-1.30.8}"
 # 默认 OpenResty 版本：1.25.3.2（官方最后一批可直接链接系统 OpenSSL 1.0.2 的稳定版）。
 # 若想用新版 OpenResty（1.29+/1.31+，其 lua 模块引用 OpenSSL 1.1+ 新函数），
 # 必须配合 --openssl-version 静态编入 OpenSSL 1.1.1+/3.x，详见 --openssl-version 说明。

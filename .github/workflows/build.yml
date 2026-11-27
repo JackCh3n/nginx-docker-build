@@ -4,7 +4,7 @@
 # 版本语义（主线 vs 稳定版）：
 #   - 主线版本：push 到 main 分支自动构建默认版本两套，发布到固定 Release 标签
 #     `latest`（每次覆盖更新，latest 始终指向最新主线产物）
-#   - 稳定版本：打 git tag（vNginx-1.30.7 / vOpenResty-1.25.3.2）触发，
+#   - 稳定版本：打 git tag（vNginx-1.30.8 / vOpenResty-1.25.3.2）触发，
 #     从 tag 名解析出要构建的版本，只构建对应那一套，发布到同名 tag（固化）
 #   - 手动触发：workflow_dispatch 输入任意版本/路径参数，按版本标签发布
 #
@@ -34,7 +34,7 @@ on:
       nginx-version:
         description: "nginx 版本号（Release 标签 vNginx-{版本}）"
         required: false
-        default: "1.30.7"
+        default: "1.30.8"
       openresty-version:
         description: "OpenResty 版本号（Release 标签 vOpenResty-{版本}）"
         required: false
@@ -72,7 +72,7 @@ jobs:
       IMAGE_TAG: nginx-builder:${{ matrix.arch }}
       PREFIX: ${{ github.event.inputs.prefix || '/etc/nginx' }}
       CONF_PATH: ${{ github.event.inputs.conf-path || '/etc/nginx/conf/nginx.conf' }}
-      NGINX_VERSION: ${{ github.event.inputs.nginx-version || '1.30.7' }}
+      NGINX_VERSION: ${{ github.event.inputs.nginx-version || '1.30.8' }}
       OPENRESTY_VERSION: ${{ github.event.inputs.openresty-version || '1.25.3.2' }}
       OPENSSL_VERSION: ${{ github.event.inputs.openssl-version || '' }}
     steps:
