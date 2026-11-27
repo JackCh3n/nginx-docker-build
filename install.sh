@@ -371,7 +371,7 @@ installed_ver() {
   else
     out="$("$bin" -v 2>&1 || true)"
   fi
-  # 形如 "nginx version: nginx/1.30.8" 或 "nginx version: openresty/1.25.3.2"
+  # 形如 "nginx version: nginx/1.30.8" 或 "nginx version: openresty/1.31.9.1"
   printf '%s\n' "$out" | sed -n 's|.*/\([0-9][0-9.]*\).*|\1|p' | head -n1
 }
 
@@ -459,7 +459,7 @@ if [ -z "$CANDIDATES" ]; then
   error "当前目录未找到可识别的离线包"
   info  "请把 Release 附件与本脚本放在同一目录，例如（本机架构 ${ARCH}）："
   info  "    nginx-1.30.8-std${suffix}.tar.gz"
-  info  "    openresty-1.25.3.2${suffix}.tar.gz"
+  info  "    openresty-1.31.9.1${suffix}.tar.gz"
   exit 1
 fi
 

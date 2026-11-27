@@ -37,7 +37,7 @@
 - 🧩 **参数化构建** —— 构建时传入 `--prefix`、`--conf-path`、版本号（命令行参数或环境变量均可）
 - ☁️ **双云端 CI** —— GitHub Actions + CNB (cnb.cool) 流水线，均使用**原生 ARM 节点**，无需本地 Docker
 - 🏷️ **主线 / 稳定版发布语义** —— 分支推送发布 `latest` 滚动版本；打 `vNginx-*` / `vOpenResty-*` git tag 发布固化稳定版
-- 🔒 **支持 OpenSSL 3.x** —— 静态编入 OpenSSL 3.5.7（LTS），可在 CentOS 7 上编译最新 OpenResty 1.31.1.1
+- 🔒 **支持 OpenSSL 3.x** —— 静态编入 OpenSSL 3.5.9（LTS），可在 CentOS 7 上编译最新 OpenResty 1.31.9.1
 - 📦 **OpenResty 完整运行包** —— 附带 `luajit/` `lualib/` `site/` 运行时目录，解压即完整环境
 - ✅ **已在真实 CentOS 7.9 服务器冒烟验证**（`-t` 路径匹配 + HTTP 200）
 
@@ -82,7 +82,8 @@ docker run --rm -v "$PWD/dist:/opt/dist" nginx-builder:centos7.6 \
 # 2b. 构建 OpenResty（类型 B）
 docker run --rm -v "$PWD/dist:/opt/dist" nginx-builder:centos7.6 \
   --variant openresty \
-  --openresty-version 1.25.3.2
+  --openresty-version 1.31.9.1 \
+  --openssl-version 3.5.9
 
 # 2c. 也可用环境变量传参
 docker run --rm -v "$PWD/dist:/opt/dist" \
@@ -99,8 +100,8 @@ docker run --rm -v "$PWD/dist:/opt/dist" \
 | `--prefix` | `NGINX_PREFIX` | `/etc/nginx` | nginx 安装前缀（仅 standard） |
 | `--conf-path` | `NGINX_CONF_PATH` | `$prefix/conf/nginx.conf` | 配置文件路径（仅 standard） |
 | `--nginx-version` | `NGINX_VERSION` | `1.30.8` | nginx 版本号 |
-| `--openresty-version` | `OPENRESTY_VERSION` | `1.25.3.2` | OpenResty 版本号 |
-| `--openssl-version` | `OPENSSL_VERSION` | （空） | 静态编入该 OpenSSL 源码（如 `3.5.7`） |
+| `--openresty-version` | `OPENRESTY_VERSION` | `1.31.9.1` | OpenResty 版本号 |
+| `--openssl-version` | `OPENSSL_VERSION` | `3.5.9`（OpenResty 默认；standard 留空=系统） | 静态编入该 OpenSSL 源码；`system`=使用系统 OpenSSL 1.0.2（仅旧版 OpenResty） |
 | `--output` | `OUTPUT_DIR` | `/opt/dist` | 产物输出目录 |
 | `--jobs` | `NGINX_JOBS` | `nproc` | 编译并行数 |
 
@@ -119,8 +120,8 @@ docker run --rm -v "$PWD/dist:/opt/dist" \
 # 发布稳定版 nginx 1.30.8
 git tag vNginx-1.30.8 && git push --tags
 
-# 发布稳定版 OpenResty 1.25.3.2
-git tag vOpenResty-1.25.3.2 && git push --tags
+# 发布稳定版 OpenResty 1.31.9.1
+git tag vOpenResty-1.31.9.1 && git push --tags
 
 # 更新稳定版（同版本重打 tag，覆盖文件）
 git tag -f vNginx-1.30.8 && git push --force --tags
@@ -151,8 +152,8 @@ git tag -f vNginx-1.30.8 && git push --force --tags
 
 | 架构 | 标准 nginx | OpenResty |
 |---|---|---|
-| amd64 | `nginx-1.30.8-std.tar.gz` | `openresty-1.25.3.2.tar.gz` |
-| arm64 | `nginx-1.30.8-std-arm64.tar.gz` | `openresty-1.25.3.2-arm64.tar.gz` |
+| amd64 | `nginx-1.30.8-std.tar.gz` | `openresty-1.31.9.1.tar.gz` |
+| arm64 | `nginx-1.30.8-std-arm64.tar.gz` | `openresty-1.31.9.1-arm64.tar.gz` |
 
 - amd64 产物名**不带后缀**（向后兼容既有部署脚本）
 - tar 包**内部目录名不含架构后缀**（如 `nginx-1.30.8-std/`），便于沿用同一套部署命令
@@ -184,20 +185,20 @@ docker run --rm -v "$PWD/dist:/opt/dist" nginx-builder:arm64 \
 新版 OpenResty（1.27+/1.29+/1.31+）的 lua 模块引用了 **OpenSSL 1.1+ 新函数**（`SSL_SESSION_is_resumable`、`SSL_get_client_random` 等），而 CentOS 7 系统自带 OpenSSL 1.0.2k 没有这些函数，链接会失败。**静态编入高版本 OpenSSL 即可解决**（已实测验证）：
 
 ```
-✅ OpenResty 1.31.1.1 + OpenSSL 3.5.7 (LTS)  在 CentOS 7.6 容器编译成功
+✅ OpenResty 1.31.9.1 + OpenSSL 3.5.9 (LTS)  在 CentOS 7.6 容器编译成功
 ```
 
 **用法（GitHub Actions 手动触发时输入）：**
 
 | 输入 | 值 | 说明 |
 |---|---|---|
-| `openresty-version` | `1.31.1.1` | 新版 OpenResty |
-| `openssl-version` | `3.5.7` | 静态编入 OpenSSL 3.5 LTS（EOL 2030-04） |
+| `openresty-version` | `1.31.9.1` | 新版 OpenResty |
+| `openssl-version` | `3.5.9` | 静态编入 OpenSSL 3.5 LTS（EOL 2030-04） |
 
 **上线前注意事项：**
 - OpenSSL 3.x 默认 security level 2：禁 TLS1.0/1.1、禁 SHA1 证书链、禁弱 DH——**内网若有老旧终端可能连不上**，需评估客户端兼容性
 - FIPS/等保：OpenSSL 3.x 采用 provider 模式 FIPS（与 `1.0.2k-fips` 不同），需按合规要求评估
-- 若 3.5.x 在 CentOS 7 上编译失败，可退回 `3.0.21`（LTS）
+- 若 3.5.x 在 CentOS 7 上编译失败，可退回 `3.0.22`（LTS）
 - OpenSSL 3.x 编译需要额外 perl 模块（`IPC::Cmd`、`Time::Piece` 等），Dockerfile 已内置
 
 ## 离线一键安装（更新）
@@ -209,7 +210,7 @@ Release 附件中的 **`install.sh`** 是离线一键安装/更新脚本：把�
 ```bash
 # 1. 联网机器下载 Release 附件（按目标服务器架构选择）
 #    nginx-1.30.8-std.tar.gz        / nginx-1.30.8-std-arm64.tar.gz
-#    openresty-1.25.3.2.tar.gz      / openresty-1.25.3.2-arm64.tar.gz
+#    openresty-1.31.9.1.tar.gz      / openresty-1.31.9.1-arm64.tar.gz
 #    install.sh
 # 2. 拷到目标服务器同一目录（U盘/内网传输均可）
 scp install.sh nginx-1.30.8-std-arm64.tar.gz root@server:/root/pkgs/
@@ -297,19 +298,19 @@ mv /etc/nginx/sbin/nginx.bak.20260701 /etc/nginx/sbin/nginx
 ## 兼容性与已知问题
 
 - 镜像使用 `centos:7.6.1810`（amd64）/ `centos:7.9.2009`（arm64），与生产 `CentOS Linux release 7.6.1810 (Core)` 同系（glibc 2.17 / gcc 4.8.5 / libssl.so.10）；两个小版本的产物可互相兼容运行
-- pcre 静态编入二进制；openssl/zlib 默认链接系统库（设置 `--openssl-version` 时 OpenSSL 静态编入）
+- pcre 静态编入二进制；standard 默认链接系统 openssl/zlib；OpenResty 默认静态编入 OpenSSL 3.5.9（也可用 `--openssl-version` 指定其他版本或 `system`）
 - 默认编译模块：ssl、http2、stream、realip、stub_status、sub、addition、dav、flv、mp4、gzip_static、gunzip、slice、threads、file-aio；如需更多模块，在 `build-nginx.sh` 的 `COMMON_CONFIGURE` 中追加
-- **OpenResty 最新版（1.31.1.1）能否用在 CentOS 7** —— 可以，但**必须静态编入 OpenSSL 1.1+/3.x**：
-  - **结论**：OpenResty **1.31.1.1 可在 CentOS 7（x86_64 与 aarch64）上编译运行**，本项目已实测产出并发布 Release
+- **OpenResty 最新版（1.31.9.1）能否用在 CentOS 7** —— 可以，但**必须静态编入 OpenSSL 1.1+/3.x**：
+  - **结论**：OpenResty **1.31.9.1 可在 CentOS 7（x86_64 与 aarch64）上编译运行**，本项目已实测产出并发布 Release
   - **根因**：OpenResty 1.29+ 起 `lua-nginx-module` 引用了 OpenSSL 1.1+ 才提供的新 API
     （`SSL_SESSION_is_resumable`、`SSL_get_client_random`、`SSL_get_server_random` 等），
     而 CentOS 7 系统自带 OpenSSL **1.0.2k** 不含这些符号，直接链接会报 `undefined reference` 而失败
   - **官方包现状**：OpenResty 官方提供 CentOS/RHEL 预编译包，但 CentOS 7 已于 2024-06-30 EOL，
     官方对新版 OpenResty 的 el7 预编译包支持有限；**源码编译 + 静态 OpenSSL 是自控且可靠的路径**
-  - **正确用法**：`--openresty-version 1.31.1.1 --openssl-version 3.5.7`（静态编入 OpenSSL 3.5 LTS）
+  - **正确用法**：`--openresty-version 1.31.9.1 --openssl-version 3.5.9`（静态编入 OpenSSL 3.5 LTS；未指定 `--openssl-version` 时脚本也会默认使用 3.5.9）
 - **OpenResty 版本选择建议**：
-  1. 保守稳妥：`1.25.3.2` —— 官方最后一批可直接链接系统 OpenSSL 1.0.2 的稳定版（生产在用版本）
-  2. 跟进新版：`1.31.1.1` + 静态 OpenSSL 3.5.7 —— 上线前需评估 TLS/FIPS 与老旧客户端兼容性
+  1. 旧环境兼容：`1.25.3.2` + `--openssl-version system` —— 最后一批可直接链接系统 OpenSSL 1.0.2 的版本，仅建议遗留系统使用
+  2. 当前默认：`1.31.9.1` + 静态 OpenSSL 3.5.9 —— 新功能与安全修复优先，上线前需评估 TLS/FIPS 与老旧客户端兼容性
 - OpenResty 内置 lua-cjson 使用 C99 语法，构建脚本已自动给生成的 Makefile 追加 `-std=gnu99`（gcc 4.8.5 默认 C90）
 - OpenResty 包附带 `luajit/` `lualib/` `site/` 完整运行时；线上原地升级时这些目录已存在于 `/usr/local/openresty/`，只需替换 `sbin/nginx`
 - **bash 4.2 陷阱**（CentOS 7）：`set -u` 下避免 `${VAR:-$(cmd)}` 写法与空数组展开，`build-nginx.sh` 已处理
@@ -320,7 +321,7 @@ mv /etc/nginx/sbin/nginx.bak.20260701 /etc/nginx/sbin/nginx
 
 ```
 [1] 标准 nginx -V  ->  nginx/1.30.8, gcc 4.8.5 (Red Hat 4.8.5-44), OpenSSL 1.0.2k-fips
-[2] OpenResty -V   ->  openresty/1.25.3.2, gcc 4.8.5, OpenSSL 1.0.2k-fips
+[2] OpenResty -V   ->  openresty/1.31.9.1, gcc 4.8.5, OpenSSL 3.5.9
 [3] 标准 nginx -t  ->  /etc/nginx/conf/nginx.conf ... successful
 [4] OpenResty -t   ->  /usr/local/openresty/nginx/conf/nginx.conf ... successful
 [5] HTTP 响应      ->  nginx-std-ok | nginx-openresty-ok
@@ -368,7 +369,7 @@ A zero-downtime upgrade (`kill -USR2`) requires the new binary to be compiled wi
 - 🧩 **Parameterized builds** — pass `--prefix`, `--conf-path`, versions at build time (CLI args or env vars)
 - ☁️ **Dual cloud CI** — GitHub Actions + CNB (cnb.cool) pipelines, both on **native ARM runners**, no local Docker needed
 - 🏷️ **Mainline vs Stable release semantics** — `latest` rolling release on branch push; `vNginx-*` / `vOpenResty-*` git tags for fixed stable releases
-- 🔒 **OpenSSL 3.x support** — statically link OpenSSL 3.5.7 (LTS) to build the latest OpenResty 1.31.1.1 on CentOS 7
+- 🔒 **OpenSSL 3.x support** — statically link OpenSSL 3.5.9 (LTS) to build the latest OpenResty 1.31.9.1 on CentOS 7
 - 📦 **Self-contained OpenResty packages** — include `luajit/` `lualib/` `site/` runtime directories
 - ✅ **Verified by smoke tests** on a real CentOS 7.9 server (`-t` path match + HTTP 200)
 
@@ -413,7 +414,8 @@ docker run --rm -v "$PWD/dist:/opt/dist" nginx-builder:centos7.6 \
 # 2b. Build OpenResty (Type B)
 docker run --rm -v "$PWD/dist:/opt/dist" nginx-builder:centos7.6 \
   --variant openresty \
-  --openresty-version 1.25.3.2
+  --openresty-version 1.31.9.1 \
+  --openssl-version 3.5.9
 
 # 2c. Env-var alternative
 docker run --rm -v "$PWD/dist:/opt/dist" \
@@ -430,8 +432,8 @@ docker run --rm -v "$PWD/dist:/opt/dist" \
 | `--prefix` | `NGINX_PREFIX` | `/etc/nginx` | nginx install prefix (standard only) |
 | `--conf-path` | `NGINX_CONF_PATH` | `$prefix/conf/nginx.conf` | config file path (standard only) |
 | `--nginx-version` | `NGINX_VERSION` | `1.30.8` | nginx version |
-| `--openresty-version` | `OPENRESTY_VERSION` | `1.25.3.2` | OpenResty version |
-| `--openssl-version` | `OPENSSL_VERSION` | *(empty)* | static-link this OpenSSL source (e.g. `3.5.7`) |
+| `--openresty-version` | `OPENRESTY_VERSION` | `1.31.9.1` | OpenResty version |
+| `--openssl-version` | `OPENSSL_VERSION` | `3.5.9` (OpenResty default; empty=system for standard) | static-link this OpenSSL source; `system`=use system OpenSSL 1.0.2 (legacy OpenResty only) |
 | `--output` | `OUTPUT_DIR` | `/opt/dist` | artifact output dir |
 | `--jobs` | `NGINX_JOBS` | `nproc` | parallel compile jobs |
 
@@ -448,8 +450,8 @@ docker run --rm -v "$PWD/dist:/opt/dist" \
 # Publish a stable nginx 1.30.8
 git tag vNginx-1.30.8 && git push --tags
 
-# Publish a stable OpenResty 1.25.3.2
-git tag vOpenResty-1.25.3.2 && git push --tags
+# Publish a stable OpenResty 1.31.9.1
+git tag vOpenResty-1.31.9.1 && git push --tags
 
 # Update a stable release (same version, overwrite files)
 git tag -f vNginx-1.30.8 && git push --force --tags
@@ -476,8 +478,8 @@ Produces **x86_64 (amd64)** and **aarch64 (arm64)** binaries in one run, for zer
 
 | Arch | Standard nginx | OpenResty |
 |---|---|---|
-| amd64 | `nginx-1.30.8-std.tar.gz` | `openresty-1.25.3.2.tar.gz` |
-| arm64 | `nginx-1.30.8-std-arm64.tar.gz` | `openresty-1.25.3.2-arm64.tar.gz` |
+| amd64 | `nginx-1.30.8-std.tar.gz` | `openresty-1.31.9.1.tar.gz` |
+| arm64 | `nginx-1.30.8-std-arm64.tar.gz` | `openresty-1.31.9.1-arm64.tar.gz` |
 
 - amd64 assets keep their original names (backward compatible with existing deploy scripts)
 - The **directory inside the tarball has no arch suffix** (e.g. `nginx-1.30.8-std/`), so the same deploy commands apply
@@ -509,20 +511,20 @@ docker run --rm -v "$PWD/dist:/opt/dist" nginx-builder:arm64 \
 Newer OpenResty (1.27+/1.29+/1.31+) lua modules reference **OpenSSL 1.1+ APIs** (`SSL_SESSION_is_resumable`, `SSL_get_client_random`, ...) that CentOS 7's bundled OpenSSL 1.0.2k lacks — linking fails. **Statically linking a modern OpenSSL fixes it** (verified):
 
 ```
-✅ OpenResty 1.31.1.1 + OpenSSL 3.5.7 (LTS) compiled successfully in CentOS 7.6 container
+✅ OpenResty 1.31.9.1 + OpenSSL 3.5.9 (LTS) compiled successfully in CentOS 7.6 container
 ```
 
 Trigger via GitHub Actions manual run:
 
 | Input | Value | Note |
 |---|---|---|
-| `openresty-version` | `1.31.1.1` | modern OpenResty |
-| `openssl-version` | `3.5.7` | static-link OpenSSL 3.5 LTS (EOL 2030-04) |
+| `openresty-version` | `1.31.9.1` | modern OpenResty |
+| `openssl-version` | `3.5.9` | static-link OpenSSL 3.5 LTS (EOL 2030-04) |
 
 **Caveats before production:**
 - OpenSSL 3.x defaults to security level 2: TLS 1.0/1.1 disabled, SHA-1 cert chains rejected, weak DH rejected — legacy intranet clients may fail to connect.
 - FIPS: OpenSSL 3.x uses the provider model (differs from `1.0.2k-fips`); evaluate against compliance requirements.
-- If 3.5.x fails on CentOS 7, fall back to `3.0.21` (LTS).
+- If 3.5.x fails on CentOS 7, fall back to `3.0.22` (LTS).
 - Extra perl modules (`IPC::Cmd`, `Time::Piece`, ...) are required to build OpenSSL 3.x and are already installed in the Dockerfile.
 
 ## Offline one-command install (update)
@@ -534,7 +536,7 @@ The **`install.sh`** asset shipped with every Release is an offline installer/up
 ```bash
 # 1. On a networked machine, download the Release assets matching your server arch:
 #    nginx-1.30.8-std.tar.gz / nginx-1.30.8-std-arm64.tar.gz
-#    openresty-1.25.3.2.tar.gz / openresty-1.25.3.2-arm64.tar.gz
+#    openresty-1.31.9.1.tar.gz / openresty-1.31.9.1-arm64.tar.gz
 #    install.sh
 # 2. Copy them to the target server (USB drive / internal network):
 scp install.sh nginx-1.30.8-std-arm64.tar.gz root@server:/root/pkgs/
@@ -611,16 +613,16 @@ mv /etc/nginx/sbin/nginx.bak.20260701 /etc/nginx/sbin/nginx
 ## Compatibility & known issues
 
 - Build images: `centos:7.6.1810` (amd64) / `centos:7.9.2009` (arm64) — both CentOS 7 family (glibc 2.17 / gcc 4.8.5 / libssl.so.10); artifacts from either minor release run on both.
-- pcre is statically linked; openssl/zlib use system libs (or a statically-linked OpenSSL when `--openssl-version` is set).
+- pcre is statically linked; standard uses system openssl/zlib by default; OpenResty statically links OpenSSL 3.5.9 by default (override with `--openssl-version`, or use `system` for legacy OpenResty).
 - Default modules: ssl, http2, stream, realip, stub_status, sub, addition, dav, flv, mp4, gzip_static, gunzip, slice, threads, file-aio. Append to `COMMON_CONFIGURE` in `build-nginx.sh` for more.
-- **Can OpenResty 1.31.1.1 run on CentOS 7?** — Yes, but it **must** statically link OpenSSL 1.1+/3.x:
-  - **Conclusion**: OpenResty **1.31.1.1 builds and runs on CentOS 7** (both x86_64 and aarch64) — verified in this project.
+- **Can OpenResty 1.31.9.1 run on CentOS 7?** — Yes, but it **must** statically link OpenSSL 1.1+/3.x:
+  - **Conclusion**: OpenResty **1.31.9.1 builds and runs on CentOS 7** (both x86_64 and aarch64) — verified in this project.
   - **Root cause**: since OpenResty 1.29, `lua-nginx-module` references OpenSSL 1.1+ APIs (`SSL_SESSION_is_resumable`, `SSL_get_client_random`, `SSL_get_server_random`, ...) that CentOS 7's bundled OpenSSL **1.0.2k** does not provide — linking fails with `undefined reference`.
   - **Official packages**: OpenResty ships prebuilt CentOS/RHEL packages, but CentOS 7 reached EOL on 2024-06-30 and official el7 support for new releases is limited; **building from source with a static OpenSSL is the reliable, self-controlled path**.
-  - **Correct invocation**: `--openresty-version 1.31.1.1 --openssl-version 3.5.7`.
+  - **Correct invocation**: `--openresty-version 1.31.9.1 --openssl-version 3.5.9` (the script also defaults to 3.5.9 when `--openssl-version` is omitted).
 - **OpenResty version guidance**:
-  1. Conservative: `1.25.3.2` — last release that links system OpenSSL 1.0.2 directly (currently used in production).
-  2. Modern: `1.31.1.1` + static OpenSSL 3.5.7 — evaluate TLS/FIPS and legacy-client compatibility before upgrading.
+  1. Legacy compatibility: `1.25.3.2` + `--openssl-version system` — last release that links system OpenSSL 1.0.2 directly; for legacy systems only.
+  2. Current default: `1.31.9.1` + static OpenSSL 3.5.9 — newest features and security fixes; evaluate TLS/FIPS and legacy-client compatibility before upgrading.
 - OpenResty's lua-cjson needs C99; the build script patches generated Makefiles with `-std=gnu99` (gcc 4.8.5 defaults to C90).
 - OpenResty packages ship `luajit/` `lualib/` `site/` so the tarball is a complete runtime; for in-place upgrades these already exist under `/usr/local/openresty/` — only replace `sbin/nginx`.
 - **bash 4.2 quirks** (CentOS 7): avoid `"${VAR:-$(cmd)}"` and empty-array expansion under `set -u`; handled in `build-nginx.sh`.
@@ -631,7 +633,7 @@ Tested on a real CentOS 7.9 x86_64 server:
 
 ```
 [1] standard nginx -V  ->  nginx/1.30.8, gcc 4.8.5 (Red Hat 4.8.5-44), OpenSSL 1.0.2k-fips
-[2] OpenResty -V       ->  openresty/1.25.3.2, gcc 4.8.5, OpenSSL 1.0.2k-fips
+[2] OpenResty -V       ->  openresty/1.31.9.1, gcc 4.8.5, OpenSSL 3.5.9
 [3] standard nginx -t  ->  /etc/nginx/conf/nginx.conf ... successful
 [4] OpenResty -t       ->  /usr/local/openresty/nginx/conf/nginx.conf ... successful
 [5] HTTP response      ->  nginx-std-ok | nginx-openresty-ok

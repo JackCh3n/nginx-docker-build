@@ -11,7 +11,7 @@
 #
 # 多架构（环境变量 ARCH，默认 amd64）：
 #   ARCH=arm64 ./build.sh standard                       # 构建 arm64（需 arm64 机器或 QEMU 环境）
-#   ARCH=arm64 ./build.sh openresty 1.31.1.1 3.5.7       # arm64 + 静态编入 OpenSSL 3.5.7
+#   ARCH=arm64 ./build.sh openresty 1.31.9.1 3.5.9       # arm64 + 静态编入 OpenSSL 3.5.9
 #
 # 参数：variant [prefix] [conf-path] [version] [openssl-version]
 # =============================================================
@@ -57,16 +57,16 @@ case "${1:-image}" in
     ;;
   openresty)
     build_image
-    VER="${2:-1.25.3.2}"
-    OPENSSL_VER="${3:-}"
-    if [ -n "$OPENSSL_VER" ]; then
+    VER="${2:-1.31.9.1}"
+    OPENSSL_VER="${3:-3.5.9}"
+    if [ "$OPENSSL_VER" = "system" ]; then
+      echo ">>> 构建 OpenResty ${VER} (arch=${ARCH}, 系统 OpenSSL 1.0.2k，仅兼容旧版 OpenResty)"
+      docker run --rm -v "${DIST_DIR}:/opt/dist" "$IMAGE" \
+        --variant openresty --openresty-version "$VER" --openssl-version system
+    else
       echo ">>> 构建 OpenResty ${VER} (arch=${ARCH}, 静态编入 OpenSSL ${OPENSSL_VER})"
       docker run --rm -v "${DIST_DIR}:/opt/dist" "$IMAGE" \
         --variant openresty --openresty-version "$VER" --openssl-version "$OPENSSL_VER"
-    else
-      echo ">>> 构建 OpenResty ${VER} (arch=${ARCH}, 系统 OpenSSL 1.0.2k)"
-      docker run --rm -v "${DIST_DIR}:/opt/dist" "$IMAGE" \
-        --variant openresty --openresty-version "$VER"
     fi
     ;;
   *)

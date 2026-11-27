@@ -10,7 +10,7 @@
 #     --nginx-version 1.30.8
 #
 #   docker run --rm -v /opt/nginx-dist:/opt/dist nginx-builder:7.6 \
-#     --variant openresty --openresty-version 1.31.1.1 --openssl-version 3.5.7
+#     --variant openresty --openresty-version 1.31.9.1 --openssl-version 3.5.9
 #
 # 多架构：脚本与架构无关，在哪个架构的容器内运行就产出该架构的二进制。
 #   - amd64 容器（centos:7.6.1810）    -> x86_64 产物
@@ -22,8 +22,8 @@
 #   --prefix             nginx --prefix          (标准 nginx，默认 /etc/nginx)
 #   --conf-path          配置文件路径            (标准 nginx，默认 $prefix/conf/nginx.conf)
 #   --nginx-version      nginx 版本号            (默认 1.30.8)
-#   --openresty-version  OpenResty 版本号        (默认 1.25.3.2)
-#   --openssl-version    OpenSSL 版本号          (默认空=用系统 openssl；设置则下载源码静态编入)
+#   --openresty-version  OpenResty 版本号        (默认 1.31.9.1)
+#   --openssl-version    OpenSSL 版本号          (OpenResty 默认 3.5.9 静态编入；system=用系统库；standard 默认空)
 #   --output             产物输出目录            (默认 /opt/dist)
 #   --jobs               编译并行数              (默认 nproc)
 # =============================================================
@@ -34,15 +34,17 @@ VARIANT="${NGINX_VARIANT:-standard}"
 PREFIX="${NGINX_PREFIX:-/etc/nginx}"
 CONF_PATH="${NGINX_CONF_PATH:-}"
 NGINX_VERSION="${NGINX_VERSION:-1.30.8}"
-# 默认 OpenResty 版本：1.25.3.2（官方最后一批可直接链接系统 OpenSSL 1.0.2 的稳定版）。
-# 若想用新版 OpenResty（1.29+/1.31+，其 lua 模块引用 OpenSSL 1.1+ 新函数），
-# 必须配合 --openssl-version 静态编入 OpenSSL 1.1.1+/3.x，详见 --openssl-version 说明。
-OPENRESTY_VERSION="${OPENRESTY_VERSION:-1.25.3.2}"
-# OpenSSL 版本：留空则使用 CentOS 7 系统 openssl（**动态链接 libssl.so.10**，
-# 要求目标机也有该库；若目标机是麒麟/统信等仅有 libssl.so.1.1 的系统，会启动失败）；
-# 指定版本号则下载源码静态编入二进制（**自包含，不依赖目标机 OpenSSL**）：
+# 默认 OpenResty 版本：1.31.9.1（当前最新稳定版）。
+# OpenResty 1.29+ 的 lua 模块引用 OpenSSL 1.1+ 新函数，CentOS 7 系统 OpenSSL 1.0.2 无法链接；
+# 因此 OpenResty 未显式指定 --openssl-version 时，默认静态编入 OpenSSL 3.5.9 LTS。
+OPENRESTY_VERSION="${OPENRESTY_VERSION:-1.31.9.1}"
+# OpenSSL 版本：
+#   - 留空：standard 用 CentOS 7 系统 openssl（动态链接 libssl.so.10）；
+#           openresty 自动使用 3.5.9 静态编入（自包含，不依赖目标机 OpenSSL）
+#   - system：强制使用系统 OpenSSL 1.0.2（仅兼容旧版 OpenResty <=1.27）
+#   - 版本号：下载源码静态编入二进制（自包含，不依赖目标机 OpenSSL）
 #   1.0.2u -> 与 CentOS 7 系统版本一致，TLS 兼容性最好（推荐给缺 libssl.so.10 的老环境）
-#   3.5.7  -> 最新 LTS，安全性最好；但默认 security level 2 会禁用 TLS1.0/1.1 与弱算法，
+#   3.5.9  -> 当前 LTS，安全性最好；但默认 security level 2 会禁用 TLS1.0/1.1 与弱算法，
 #             上线前需评估老旧客户端兼容性；3.5 官方不再测 RHEL7(glibc 2.17/gcc 4.8.5)，
 #             若编译失败可退回 3.0.x LTS
 OPENSSL_VERSION="${OPENSSL_VERSION:-}"
@@ -68,6 +70,12 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# OpenResty 1.29+ 依赖 OpenSSL 1.1+ API；未显式指定时默认静态编入 3.5.9 LTS。
+# 传 --openssl-version system 可强制使用系统 OpenSSL 1.0.2（仅兼容旧版 OpenResty <=1.27）。
+if [ "$VARIANT" = "openresty" ] && [ -z "$OPENSSL_VERSION" ]; then
+  OPENSSL_VERSION="3.5.9"
+fi
+
 # 标准 nginx 未显式指定 conf-path 时，按 prefix 推导
 [ -z "$CONF_PATH" ] && CONF_PATH="${PREFIX}/conf/nginx.conf"
 
@@ -85,7 +93,11 @@ echo "  variant      : $VARIANT"
 echo "  prefix       : $PREFIX"
 echo "  conf-path    : $CONF_PATH"
 echo "  版本          : nginx=$NGINX_VERSION / openresty=$OPENRESTY_VERSION"
-echo "  openssl      : ${OPENSSL_VERSION:-系统自带(1.0.2k-fips)}"
+if [ "$OPENSSL_VERSION" = "system" ]; then
+  echo "  openssl      : 系统自带(1.0.2k-fips，动态链接)"
+else
+  echo "  openssl      : ${OPENSSL_VERSION:-系统自带(1.0.2k-fips，动态链接)}"
+fi
 echo "  产物目录      : $OUTPUT"
 echo "  编译并行数    : $JOBS"
 echo "=============================================="
@@ -97,12 +109,12 @@ cd /opt/src
 # 注意：用字符串而非数组保存 configure 参数，CentOS 7 自带 bash 4.2 在 set -u 下
 # 展开空数组会报 "unbound variable" 错误。
 OPENSSL_CONFIGURE=""
-if [ -n "$OPENSSL_VERSION" ]; then
+if [ -n "$OPENSSL_VERSION" ] && [ "$OPENSSL_VERSION" != "system" ]; then
   echo ">>> 下载 OpenSSL ${OPENSSL_VERSION} 源码（静态编入）"
   # 下载源按版本差异尝试多条路径：
   #   - 3.x / 1.1.1 在 source/ 根目录
   #   - 1.0.2 系列仅在 source/old/1.0.2/ 下
-  #   - GitHub release tag 格式不一：openssl-3.5.7 / OpenSSL_1_0_2u
+  #   - GitHub release tag 格式不一：openssl-3.5.9 / OpenSSL_1_0_2u
   OSSL_MM="$(printf '%s' "$OPENSSL_VERSION" | cut -d. -f1,2)"
   OSSL_TAG_UNDERSCORE="OpenSSL_$(printf '%s' "$OPENSSL_VERSION" | tr . _)"
   wget -q "https://www.openssl.org/source/openssl-${OPENSSL_VERSION}.tar.gz" \
@@ -116,8 +128,9 @@ if [ -n "$OPENSSL_VERSION" ]; then
 fi
 
 # ---------- 通用编译参数 ----------
-# pcre 使用源码自带(静态编入二进制)；openssl/zlib 默认用 CentOS 7 系统库(动态链接)，
-# 或按 --openssl-version 静态编入指定 OpenSSL。保证二进制在 CentOS 7.6 / 7.9 上可运行。
+# pcre 使用源码自带(静态编入二进制)；standard 默认用 CentOS 7 系统 openssl/zlib(动态链接)，
+# OpenResty 默认静态编入 OpenSSL 3.5.9（也可用 --openssl-version 指定其他版本/system）。
+# 保证二进制在 CentOS 7.6 / 7.9 上可运行。
 COMMON_CONFIGURE=(
   --with-pcre
   --with-http_ssl_module

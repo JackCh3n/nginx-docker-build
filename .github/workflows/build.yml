@@ -4,7 +4,7 @@
 # 版本语义（主线 vs 稳定版）：
 #   - 主线版本：push 到 main 分支自动构建默认版本两套，发布到固定 Release 标签
 #     `latest`（每次覆盖更新，latest 始终指向最新主线产物）
-#   - 稳定版本：打 git tag（vNginx-1.30.8 / vOpenResty-1.25.3.2）触发，
+#   - 稳定版本：打 git tag（vNginx-1.30.8 / vOpenResty-1.31.9.1）触发，
 #     从 tag 名解析出要构建的版本，只构建对应那一套，发布到同名 tag（固化）
 #   - 手动触发：workflow_dispatch 输入任意版本/路径参数，按版本标签发布
 #
@@ -38,11 +38,11 @@ on:
       openresty-version:
         description: "OpenResty 版本号（Release 标签 vOpenResty-{版本}）"
         required: false
-        default: "1.25.3.2"
+        default: "1.31.9.1"
       openssl-version:
-        description: "OpenSSL版本号（留空=系统自带1.0.2k；填如3.5.7则静态编入，可解决新版OpenResty链接问题）"
+        description: "OpenSSL版本号（默认3.5.9静态编入；system=系统1.0.2k，仅兼容旧版OpenResty）"
         required: false
-        default: ""
+        default: "3.5.9"
   push:
     branches: [main]
     tags: ["vNginx-*", "vOpenResty-*"]
@@ -73,8 +73,8 @@ jobs:
       PREFIX: ${{ github.event.inputs.prefix || '/etc/nginx' }}
       CONF_PATH: ${{ github.event.inputs.conf-path || '/etc/nginx/conf/nginx.conf' }}
       NGINX_VERSION: ${{ github.event.inputs.nginx-version || '1.30.8' }}
-      OPENRESTY_VERSION: ${{ github.event.inputs.openresty-version || '1.25.3.2' }}
-      OPENSSL_VERSION: ${{ github.event.inputs.openssl-version || '' }}
+      OPENRESTY_VERSION: ${{ github.event.inputs.openresty-version || '1.31.9.1' }}
+      OPENSSL_VERSION: ${{ github.event.inputs.openssl-version || '3.5.9' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -197,8 +197,12 @@ jobs:
         run: |
           set -e
           cd dist
-          OPENSSL_NOTE="OpenSSL 1.0.2k-fips (system)"
-          [ -n "$OPENSSL_VERSION" ] && OPENSSL_NOTE="OpenSSL ${OPENSSL_VERSION} (statically linked)"
+          STD_OPENSSL_NOTE="OpenSSL 1.0.2k-fips (system)"
+          if [ "$OPENSSL_VERSION" = "system" ] || [ -z "$OPENSSL_VERSION" ]; then
+            OR_OPENSSL_NOTE="OpenSSL 1.0.2k-fips (system)"
+          else
+            OR_OPENSSL_NOTE="OpenSSL ${OPENSSL_VERSION} (statically linked)"
+          fi
 
           publish() {
             local tag="$1" files="$2" title="$3" notes_file="$4" latest_flag="$5"
@@ -230,7 +234,8 @@ jobs:
           | Standard nginx | ${NGINX_VERSION} | nginx-${NGINX_VERSION}-std.tar.gz | nginx-${NGINX_VERSION}-std-arm64.tar.gz |
           | OpenResty | ${OPENRESTY_VERSION} | openresty-${OPENRESTY_VERSION}.tar.gz | openresty-${OPENRESTY_VERSION}-arm64.tar.gz |
 
-          Build env: CentOS 7.6.1810 (amd64) / CentOS 7.9.2009 (arm64), glibc 2.17 / gcc 4.8.5 / ${OPENSSL_NOTE}
+          Build env: CentOS 7.6.1810 (amd64) / CentOS 7.9.2009 (arm64), glibc 2.17 / gcc 4.8.5
+          OpenSSL: standard nginx = ${STD_OPENSSL_NOTE}; OpenResty = ${OR_OPENSSL_NOTE}
           Config paths: ${CONF_PATH} / /usr/local/openresty/nginx/conf/nginx.conf
           EOF
             publish "latest" "$NGINX_FILE $OR_FILE" \
@@ -246,7 +251,7 @@ jobs:
           - amd64 asset: nginx-${BUILD_VERSION}-std.tar.gz
           - arm64 asset: nginx-${BUILD_VERSION}-std-arm64.tar.gz
           - Config path: ${CONF_PATH}
-          - Build env: CentOS 7.6.1810 (amd64) / CentOS 7.9.2009 (arm64), glibc 2.17 / gcc 4.8.5 / ${OPENSSL_NOTE}
+          - Build env: CentOS 7.6.1810 (amd64) / CentOS 7.9.2009 (arm64), glibc 2.17 / gcc 4.8.5 / ${STD_OPENSSL_NOTE}
           EOF
               publish "$RELEASE_TAG" "$FILE" \
                 "Stable nginx ${BUILD_VERSION}" /tmp/notes_std.md "--latest=false"
@@ -261,7 +266,7 @@ jobs:
           - arm64 asset: openresty-${BUILD_VERSION}-arm64.tar.gz
           - Config path: /usr/local/openresty/nginx/conf/nginx.conf
           - Includes luajit / lualib / site runtime
-          - Build env: CentOS 7.6.1810 (amd64) / CentOS 7.9.2009 (arm64), glibc 2.17 / gcc 4.8.5 / ${OPENSSL_NOTE}
+          - Build env: CentOS 7.6.1810 (amd64) / CentOS 7.9.2009 (arm64), glibc 2.17 / gcc 4.8.5 / ${OR_OPENSSL_NOTE}
           EOF
               publish "$RELEASE_TAG" "$FILE" \
                 "Stable OpenResty ${BUILD_VERSION}" /tmp/notes_std.md "--latest=false"
@@ -279,7 +284,7 @@ jobs:
           - amd64 asset: nginx-${NGINX_VERSION}-std.tar.gz
           - arm64 asset: nginx-${NGINX_VERSION}-std-arm64.tar.gz
           - Config path: ${CONF_PATH}
-          - Build env: CentOS 7.6.1810 (amd64) / CentOS 7.9.2009 (arm64), glibc 2.17 / gcc 4.8.5 / ${OPENSSL_NOTE}
+          - Build env: CentOS 7.6.1810 (amd64) / CentOS 7.9.2009 (arm64), glibc 2.17 / gcc 4.8.5 / ${STD_OPENSSL_NOTE}
           EOF
               publish "vNginx-${NGINX_VERSION}" "$NGINX_FILE" \
                 "Stable nginx ${NGINX_VERSION}" /tmp/notes_std.md "--latest=false"
@@ -294,7 +299,7 @@ jobs:
           - arm64 asset: openresty-${OPENRESTY_VERSION}-arm64.tar.gz
           - Config path: /usr/local/openresty/nginx/conf/nginx.conf
           - Includes luajit / lualib / site runtime
-          - Build env: CentOS 7.6.1810 (amd64) / CentOS 7.9.2009 (arm64), glibc 2.17 / gcc 4.8.5 / ${OPENSSL_NOTE}
+          - Build env: CentOS 7.6.1810 (amd64) / CentOS 7.9.2009 (arm64), glibc 2.17 / gcc 4.8.5 / ${OR_OPENSSL_NOTE}
           EOF
               publish "vOpenResty-${OPENRESTY_VERSION}" "$OR_FILE" \
                 "Stable OpenResty ${OPENRESTY_VERSION}" /tmp/notes_std.md "--latest=false"
