@@ -173,6 +173,41 @@
         # 一键安装脚本（与包放同目录即可离线安装/更新）
         - "./dist/install.sh"
 
+  # ⚠️ 临时 stage：补传 vOpenResty-1.31.9.1 Release 缺失的 amd64 附件
+  # 背景：tag_push 的 amd64 upload-attachments 0s 空跑（arm64 正常），Release 缺包。
+  #      借主线 amd64 流水线用 CNB_TOKEN 走 3 步 API 补传，幂等可重跑；补齐后立即移除。
+  - name: fix-openresty-131911-amd64
+    script: |
+      set -e
+      if [ "${ARCH_SUFFIX}" != "" ] || [ ! -s dist/openresty-1.31.9.1.tar.gz ]; then
+        echo ">>> 非本次目标（arm64 或文件缺失），跳过"
+        exit 0
+      fi
+      RID="2126244466642436096"   # vOpenResty-1.31.9.1 的 release id
+      F="dist/openresty-1.31.9.1.tar.gz"
+      SIZE=$(wc -c < "$F")
+      echo ">>> 补传 $F（$SIZE B）到 Release vOpenResty-1.31.9.1"
+      RES=$(curl -s -X POST \
+        -H "Authorization: Bearer ${CNB_TOKEN}" \
+        -H "Content-Type: application/json" \
+        -H "Accept: application/vnd.cnb.api+json" \
+        "https://api.cnb.cool/${CNB_REPO_SLUG}/-/releases/${RID}/asset-upload-url" \
+        -d "{\"asset_name\":\"openresty-1.31.9.1.tar.gz\",\"size\":${SIZE},\"overwrite\":true}")
+      UPLOAD_URL=$(printf '%s' "$RES" | sed -n 's/.*"upload_url":"\([^"]*\)".*/\1/p')
+      VERIFY_URL=$(printf '%s' "$RES" | sed -n 's/.*"verify_url":"\([^"]*\)".*/\1/p')
+      [ -n "$UPLOAD_URL" ] && [ -n "$VERIFY_URL" ] || { echo "!!! 获取上传地址失败: $RES"; exit 1; }
+      HTTP=$(curl -s -o /dev/null -w "%{http_code}" -X PUT \
+        -H "Content-Type: application/octet-stream" --data-binary @"$F" "$UPLOAD_URL")
+      echo ">>> PUT 上传 HTTP ${HTTP}"
+      case "$HTTP" in 200|201) ;; *) exit 1 ;; esac
+      case "$VERIFY_URL" in http*) ;; *) VERIFY_URL="https://api.cnb.cool${VERIFY_URL}" ;; esac
+      HTTP2=$(curl -s -o /dev/null -w "%{http_code}" -X POST \
+        -H "Authorization: Bearer ${CNB_TOKEN}" \
+        -H "Accept: application/vnd.cnb.api+json" "$VERIFY_URL")
+      echo ">>> 上传确认 HTTP ${HTTP2}"
+      case "$HTTP2" in 200|201) ;; *) exit 1 ;; esac
+      echo ">>> 修复完成"
+
 # ── 稳定版 stages（tag_push 共用，双架构复用） ──────────────────────────────
 .stable-stages: &stable-stages
   - name: resolve-tag
