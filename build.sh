@@ -7,11 +7,11 @@
 #   ./build.sh image                                     # 只构建镜像
 #   ./build.sh standard /etc/nginx /etc/nginx/conf/nginx.conf
 #   ./build.sh openresty
-#   ./build.sh standard /usr/local/nginx /usr/local/nginx/conf/nginx.conf 1.30.8
+#   ./build.sh standard /usr/local/nginx /usr/local/nginx/conf/nginx.conf 1.30.9
 #
 # 多架构（环境变量 ARCH，默认 amd64）：
 #   ARCH=arm64 ./build.sh standard                       # 构建 arm64（需 arm64 机器或 QEMU 环境）
-#   ARCH=arm64 ./build.sh openresty 1.31.9.1 3.5.9       # arm64 + 静态编入 OpenSSL 3.5.9
+#   ARCH=arm64 ./build.sh openresty 1.31.9.1 3.5.10       # arm64 + 静态编入 OpenSSL 3.5.10
 #
 # 参数：variant [prefix] [conf-path] [version] [openssl-version]
 # =============================================================
@@ -50,7 +50,7 @@ case "${1:-image}" in
     build_image
     PREFIX="${2:-/etc/nginx}"
     CONF="${3:-${PREFIX}/conf/nginx.conf}"
-    VER="${4:-1.30.8}"
+    VER="${4:-1.30.9}"
     echo ">>> 构建标准 nginx ${VER} (prefix=${PREFIX}, conf=${CONF}, arch=${ARCH})"
     docker run --rm -v "${DIST_DIR}:/opt/dist" "$IMAGE" \
       --variant standard --prefix "$PREFIX" --conf-path "$CONF" --nginx-version "$VER"
@@ -58,7 +58,7 @@ case "${1:-image}" in
   openresty)
     build_image
     VER="${2:-1.31.9.1}"
-    OPENSSL_VER="${3:-3.5.9}"
+    OPENSSL_VER="${3:-3.5.10}"
     if [ "$OPENSSL_VER" = "system" ]; then
       echo ">>> 构建 OpenResty ${VER} (arch=${ARCH}, 系统 OpenSSL 1.0.2k，仅兼容旧版 OpenResty)"
       docker run --rm -v "${DIST_DIR}:/opt/dist" "$IMAGE" \
