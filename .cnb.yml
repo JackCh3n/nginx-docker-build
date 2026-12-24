@@ -173,6 +173,43 @@
         # 一键安装脚本（与包放同目录即可离线安装/更新）
         - "./dist/install.sh"
 
+  # ⚠️ 临时 stage：补传 vNginx-1.30.9 Release 缺失的 amd64 附件（补齐后移除）
+  - name: fix-nginx-1309-amd64
+    script: |
+      set -e
+      if [ "${ARCH_SUFFIX}" != "" ] || [ ! -s dist/nginx-1.30.9-std.tar.gz ]; then
+        echo ">>> 非本次目标（arm64 或文件缺失），跳过"
+        exit 0
+      fi
+      RID="2135936268639272960"   # vNginx-1.30.9 的 release id
+      F="dist/nginx-1.30.9-std.tar.gz"
+      SIZE=$(wc -c < "$F")
+      echo ">>> 补传 $F（$SIZE B）到 Release vNginx-1.30.9"
+      RES=$(curl -s -m 30 -X POST \
+        -H "Authorization: Bearer ${CNB_TOKEN}" \
+        -H "Content-Type: application/json" \
+        -H "Accept: application/vnd.cnb.api+json" \
+        "https://api.cnb.cool/${CNB_REPO_SLUG}/-/releases/${RID}/asset-upload-url" \
+        -d "{\"asset_name\":\"nginx-1.30.9-std.tar.gz\",\"size\":${SIZE},\"overwrite\":true}")
+      UPLOAD_URL=$(printf '%s' "$RES" | sed -n 's/.*"upload_url":"\([^"]*\)".*/\1/p')
+      VERIFY_URL=$(printf '%s' "$RES" | sed -n 's/.*"verify_url":"\([^"]*\)".*/\1/p')
+      [ -n "$UPLOAD_URL" ] && [ -n "$VERIFY_URL" ] || { echo "!!! 获取上传地址失败: $RES"; exit 1; }
+      HTTP=$(curl -s -m 600 -o /dev/null -w "%{http_code}" -X PUT \
+        -H "Content-Type: application/octet-stream" --data-binary @"$F" "$UPLOAD_URL")
+      echo ">>> PUT 上传 HTTP ${HTTP}"
+      case "$HTTP" in 200|201) ;; *) exit 1 ;; esac
+      case "$VERIFY_URL" in http*) ;; *) VERIFY_URL="https://api.cnb.cool${VERIFY_URL}" ;; esac
+      HTTP2=$(curl -s -m 60 -o /dev/null -w "%{http_code}" -X POST \
+        -H "Authorization: Bearer ${CNB_TOKEN}" \
+        -H "Accept: application/vnd.cnb.api+json" "$VERIFY_URL")
+      echo ">>> 上传确认 HTTP ${HTTP2}"
+      case "$HTTP2" in 200|201) ;; *) exit 1 ;; esac
+      CHECK=$(curl -s -m 30 -o /dev/null -w "%{http_code}" -I \
+        "https://cnb.cool/${CNB_REPO_SLUG}/-/releases/download/vNginx-1.30.9/nginx-1.30.9-std.tar.gz")
+      echo ">>> 校验 HTTP ${CHECK}"
+      case "$CHECK" in 200|302) ;; *) exit 1 ;; esac
+      echo ">>> 修复完成"
+
 # ── 稳定版 stages（tag_push 共用，双架构复用） ──────────────────────────────
 .stable-stages: &stable-stages
   - name: resolve-tag
@@ -273,15 +310,63 @@
 
   - <<: *create-release-step
 
+  # 脚本化上传（替代 cnbcool/attachments 插件：其 amd64 在 tag_push 下稳定复现 0s 空跑）
   - name: upload-attachments
-    image: cnbcool/attachments:latest
-    settings:
-      tag: $TAG_NAME
-      attachments:
-        # glob 匹配实际存在的包（stable 只构建一种 variant，且文件名已含架构后缀）
-        - "./dist/*.tar.gz"
-        # 一键安装脚本（与包放同目录即可离线安装/更新）
-        - "./dist/install.sh"
+    script: |
+      set -e
+      API="https://api.cnb.cool"
+      WEB="https://cnb.cool"
+      TAG="${TAG_NAME}"
+      REPO="${CNB_REPO_SLUG}"
+      echo ">>> 脚本化上传附件到 Release ${TAG}"
+      REL=$(curl -s -m 30 \
+        -H "Authorization: Bearer ${CNB_TOKEN}" \
+        -H "Accept: application/vnd.cnb.api+json" \
+        "${API}/${REPO}/-/releases/tags/${TAG}")
+      RID=$(printf '%s' "$REL" | grep -o '"id"[[:space:]]*:[[:space:]]*"\{0,1\}[0-9]\+' | head -1 | tr -cd '0-9')
+      [ -n "$RID" ] || { echo "!!! 未找到 Release ${TAG} 的 id: ${REL}"; exit 1; }
+      echo ">>> release_id=${RID}"
+      for f in dist/*.tar.gz dist/install.sh; do
+        [ -f "$f" ] || continue
+        name=$(basename "$f")
+        size=$(wc -c < "$f")
+        echo ">>> 上传 ${name} (${size} B)"
+        UPLOAD_URL=""
+        VERIFY_URL=""
+        attempt=1
+        while [ "$attempt" -le 3 ]; do
+          RES=$(curl -s -m 30 -X POST \
+            -H "Authorization: Bearer ${CNB_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -H "Accept: application/vnd.cnb.api+json" \
+            "${API}/${REPO}/-/releases/${RID}/asset-upload-url" \
+            -d "{\"asset_name\":\"${name}\",\"size\":${size},\"overwrite\":true}")
+          UPLOAD_URL=$(printf '%s' "$RES" | sed -n 's/.*"upload_url":"\([^"]*\)".*/\1/p')
+          VERIFY_URL=$(printf '%s' "$RES" | sed -n 's/.*"verify_url":"\([^"]*\)".*/\1/p')
+          if [ -n "$UPLOAD_URL" ] && [ -n "$VERIFY_URL" ]; then
+            break
+          fi
+          echo ">>> 第 ${attempt} 次获取上传地址失败，重试: ${RES}"
+          attempt=$((attempt + 1))
+          sleep 2
+        done
+        [ -n "$UPLOAD_URL" ] && [ -n "$VERIFY_URL" ] || { echo "!!! 获取上传地址失败"; exit 1; }
+        HTTP=$(curl -s -m 600 -o /dev/null -w "%{http_code}" -X PUT \
+          -H "Content-Type: application/octet-stream" --data-binary @"$f" "$UPLOAD_URL")
+        echo ">>> PUT ${name}: HTTP ${HTTP}"
+        case "$HTTP" in 200|201) ;; *) exit 1 ;; esac
+        case "$VERIFY_URL" in http*) ;; *) VERIFY_URL="${API}${VERIFY_URL}" ;; esac
+        HTTP2=$(curl -s -m 60 -o /dev/null -w "%{http_code}" -X POST \
+          -H "Authorization: Bearer ${CNB_TOKEN}" \
+          -H "Accept: application/vnd.cnb.api+json" "$VERIFY_URL")
+        echo ">>> 确认 ${name}: HTTP ${HTTP2}"
+        case "$HTTP2" in 200|201) ;; *) exit 1 ;; esac
+        CHECK=$(curl -s -m 30 -o /dev/null -w "%{http_code}" -I \
+          "${WEB}/${REPO}/-/releases/download/${TAG}/${name}")
+        echo ">>> 校验 ${name}: HTTP ${CHECK}"
+        case "$CHECK" in 200|302) ;; *) exit 1 ;; esac
+      done
+      echo ">>> 附件上传完成"
 
 # ── 主线：main / master 分支 push（amd64 + arm64 并发） ────────────────────
 main:
